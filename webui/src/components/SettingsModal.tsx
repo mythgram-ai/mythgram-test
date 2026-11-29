@@ -13,6 +13,7 @@ import {
   Globe,
   Layers,
   Brain,
+  Users,
 } from 'lucide-react';
 
 export interface ModelMetadata {
@@ -67,6 +68,12 @@ const MemorySettings = lazy(() =>
 const preloadMemorySettings = () => {
   void import('./settings/MemorySettings');
 };
+const MultiAgentSettings = lazy(() =>
+  import('./settings/MultiAgentSettings').then((m) => ({ default: m.MultiAgentSettings }))
+);
+const preloadMultiAgentSettings = () => {
+  void import('./settings/MultiAgentSettings');
+};
 
 const PRESET_EFFORTS = ['default', 'low', 'medium', 'high', 'max'];
 
@@ -88,7 +95,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [activeSection, setActiveSection] = useState<
-    'models' | 'connectors' | 'websearch' | 'context' | 'memory'
+    'models' | 'connectors' | 'websearch' | 'context' | 'memory' | 'multiagent'
   >('models');
   const [connectorSettings, setConnectorSettings] = useState<{
     configured: boolean;
@@ -393,6 +400,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Brain size={14} />
             <span>Memory</span>
           </button>
+          <button
+            type="button"
+            className={`nav-link ${activeSection === 'multiagent' ? 'is-active' : ''}`}
+            onPointerEnter={preloadMultiAgentSettings}
+            onFocus={preloadMultiAgentSettings}
+            onClick={() => setActiveSection('multiagent')}
+          >
+            <Users size={14} />
+            <span>Multi-Agent</span>
+          </button>
         </div>
 
         {/* Settings Main Panel */}
@@ -408,6 +425,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'Context Management'
                   : activeSection === 'memory'
                   ? 'Memory Agent'
+                  : activeSection === 'multiagent'
+                  ? 'Multi-Agent Teams'
                   : 'LLM Models & Providers'}
               </span>
               <span className="topbar-badge">
@@ -421,6 +440,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'Compaction & Sliding Window'
                   : activeSection === 'memory'
                   ? 'Automatic self-evolution'
+                  : activeSection === 'multiagent'
+                  ? 'Team leader & members'
                   : `Active: ${activeProvider} / ${activeModel}`}
               </span>
             </div>
@@ -577,11 +598,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 fallback={
                   <div className="settings-pane-loading">
                     <div className="spinner" />
-                    <span>Loading memory agent settings on demand…</span>
+                    <span>Loading memory agent settings on demand...</span>
                   </div>
                 }
               >
                 <MemorySettings />
+              </Suspense>
+            ) : activeSection === 'multiagent' ? (
+              <Suspense
+                fallback={
+                  <div className="settings-pane-loading">
+                    <div className="spinner" />
+                    <span>Loading multi-agent settings on demand...</span>
+                  </div>
+                }
+              >
+                <MultiAgentSettings />
               </Suspense>
             ) : (
               <div className="settings-models-pane">

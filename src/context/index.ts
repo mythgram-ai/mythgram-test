@@ -179,7 +179,11 @@ export async function prepareManagedAgentContext(
 
   // Determine effective mode for this scope
   let effectiveMode: ContextManagementMode = params.forceMethod || settings.mode;
-  if (!params.forceMethod && params.scope === 'sub_agent' && !settings.enableSubAgents) {
+  if (
+    !params.forceMethod &&
+    params.scope === 'sub_agent' &&
+    !settings.enableSubAgents
+  ) {
     effectiveMode = 'off';
   }
 

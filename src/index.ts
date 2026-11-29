@@ -205,6 +205,8 @@ import {
   getPausedTargetsForSession,
   prepareManagedAgentContext,
 } from './context/index.js';
+import { ensureMultiAgentStore } from './multi-agent/index.js';
+import { multiAgentRoutes } from './multi-agent/routes.js';
 
 // Initialize .mythgram datadir and stores immediately on startup
 initDataDir();
@@ -219,6 +221,7 @@ void ensureMcpStore();
 void ensureTtsStore();
 void ensureCronStore();
 void ensureProfilesStore();
+void ensureMultiAgentStore();
 void initializeMcp();
 void refreshConnectorToolCache();
 void startCronEngine().catch((err) => {
@@ -232,6 +235,9 @@ startMemoryAgentScheduler();
 
 const app = new Hono();
 app.use('*', cors());
+
+// ==================== MULTI-AGENT TEAMS (src/multi-agent) ====================
+app.route('/api/multi-agent', multiAgentRoutes);
 
 // ==================== HEALTH & INFO ====================
 app.get('/api/health', (c) => {

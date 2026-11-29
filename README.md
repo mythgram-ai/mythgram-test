@@ -50,8 +50,18 @@ A background agent that makes the main agent **self-evolve** by turning finished
    - Each custom agent has a name, logo (uploaded image or default logo), description, system prompt (written or uploaded from a file), and a user-selected toolset.
    - Activate any custom agent or the default agent at any time; the change applies to the next run without a server restart.
    - Dedicated lazy-loaded **Custom Agents Page** (`/custom-agents`) plus a sidebar entry and active-agent indicator on the Home Page.
-5. **Skills System (`src/skills`, `.mythgram/skills/skills.json`)**:
-   - 2 built-in default skills (`fullstack-web-architect`, `automated-code-auditor`) plus custom skills created manually or via `create_skill`.
+
+5. **Multi-Agent Teams (`src/multi-agent`, `.mythgram/multi-agent`)** — persistent leader + member agents that hand off work:
+   - **Create teams** with a team leader (name, description, system prompt, logo) and any number of members (name, description, system prompt, logo). No cap on teams or members.
+   - **Persistent agents, not sub-agents**: the leader and every member run the same autonomous ReAct engine with the user's active LLM/provider and the **entire existing toolset** (55 native tools), plus role-specific team tools.
+   - **Leader-only tools**: `delegate_task_or_send_message` (delegate tasks/messages to members) and `get_team_members_status` (live status). **Both roles**: `list_agent_team_members`. **Member**: `message_team_leader` (report completion/progress/questions). `send_message_to_team` (agent-to-agent peer messaging) appears for both roles only when **Settings → Multi-Agent → Agent-to-agent messaging** is enabled (off by default).
+   - **Queueing**: when an agent is busy, incoming messages/reports are queued in its inbox and delivered together as a single combined input once it is free (or when it checks status), so nothing is lost and no waiting per message.
+   - **Independent conversations**: each agent owns a chat thread (`multi_agent_threads`) with its own context; messages arrive as clearly-labelled turns. Uses the shared Context Management engine (`scope: 'multi_agent'`) — **no memory agent**.
+   - **Persistence**: teams, members, threads, conversations and the queue live in SQLite through the same 2-second RAM buffer, so a browser refresh never loses live state.
+   - **Dedicated lazy-loaded pages**: **Multi-Agent Teams** (`/multi-agent`, manage/create teams with logo uploads and unlimited members) and a WhatsApp-style **Team Chat** (`/multi-agent/team/:teamId[/agent/:agentId]`) with an agent rail (leader + members with live status), per-agent streaming chat, and a live team activity feed.
+   - **API**: `GET/POST /api/multi-agent/settings`, `GET/POST /api/multi-agent/teams`, `GET/DELETE /api/multi-agent/teams/:id`, `DELETE /api/multi-agent/teams/:id/members/:memberId`, `POST /api/multi-agent/teams/:id/messages`, `POST /api/multi-agent/teams/:id/agents/:agentId/abort`, `GET /api/multi-agent/teams/:id/stream`, `GET /api/multi-agent/teams/:id/agents/:agentId/stream` (SSE), plus `GET /api/multi-agent/teams/:id/leader-logo` and `GET /api/multi-agent/:memberId/logo`.
+
+6. **Skills System (`src/skills`, `.mythgram/skills/skills.json`)**:   - 2 built-in default skills (`fullstack-web-architect`, `automated-code-auditor`) plus custom skills created manually or via `create_skill`.
    - Dedicated lazy-loaded **Skills Page** (`/skills`) with `SKILL.md` editor and subfolder creation.
 6. **Slides System (`slide_projects` in SQLite)**:
    - Organizes, manages, and presents 16:9 HTML slide decks with export/download support for **PNG, JPEG, SVG, PDF, PPTX, and HTML**; each deck downloads as a single ZIP archive in the selected format.
@@ -83,6 +93,7 @@ A background agent that makes the main agent **self-evolve** by turning finished
 │   ├── artifacts/                 # Stored artifact files + artifacts.json
 │   ├── sub-agents/                # Custom sub-agent JSON files + sub-agents.json + outputs/
 │   ├── custom-agents/             # Custom agent JSON store + logos/ for uploaded agent logos
+│   ├── multi-agent/               # Multi-agent teams.json + logos/ (leader & member logos)
 │   ├── skills/                    # Skill directories (SKILL.md + subfolders) + skills.json
 │   ├── uploads/                   # User file & folder attachments
 │   ├── cache/                     # Cached metadata
@@ -96,6 +107,16 @@ A background agent that makes the main agent **self-evolve** by turning finished
 │   ├── artifacts/index.ts         # Artifacts store manager (.mythgram/artifacts)
 │   ├── sub-agents/index.ts        # 10 default sub-agents + custom sub-agent store (.mythgram/sub-agents)
 │   ├── custom-agents/index.ts     # Custom main-runtime agent store (.mythgram/custom-agents) + active agent
+│   ├── multi-agent/               # Multi-agent teams: store, engine (leader/member run loops), tools/, runtime
+│   │   ├── index.ts               # Team/member store, logos, settings, thread bootstrap
+│   │   ├── engine.ts              # Shared ReAct engine, run registry, delivery & queue logic
+│   │   ├── leader-agent.ts        # Leader runtime facade
+│   │   ├── member-agent.ts        # Member runtime facade
+│   │   ├── events.ts              # Team event bus, conversation log, per-agent inbox queue
+│   │   ├── runtime.ts             # Team view + stream-event shaping for the UI
+│   │   ├── routes.ts              # /api/multi-agent HTTP + SSE routes
+│   │   └── tools/                 # delegate_task_or_send_message, get_team_members_status,
+│   │                              # list_agent_team_members, message_team_leader, send_message_to_team
 │   ├── skills/index.ts            # 2 default skills + custom skill store (.mythgram/skills)
 │   ├── agents/
 │   │   ├── agent.ts               # Main autonomous ReAct loop & resilient streaming engine
@@ -111,7 +132,7 @@ A background agent that makes the main agent **self-evolve** by turning finished
 │   └── tools/                     # 35 Zod-schema native function-calling tools + unit tests
 └── webui/                         # React 19 + Vite 6 + TypeScript Frontend (Port 2000)
     └── src/
-        ├── pages/                 # Lazy-loaded pages (HomePage, ChatPage, ArtifactsPage, SubAgentsPage, CustomAgentsPage, SkillsPage, SlidesPage, AutomationPage)
+        ├── pages/                 # Lazy-loaded pages (HomePage, ChatPage, ArtifactsPage, SubAgentsPage, CustomAgentsPage, MultiAgentPage, MultiAgentChatPage, SkillsPage, SlidesPage, AutomationPage)
         └── components/            # Right-panel tabs (ComputerTab, BrowserTab, ArtifactTab, SubAgentTab, SlidesTab, FilesTab, TerminalTab)
 ```
 

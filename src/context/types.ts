@@ -76,8 +76,18 @@ export interface ContextMessageItem {
 }
 
 export type ContextOperationMethod = 'compact' | 'sliding';
-export type ContextAgentScope = 'main' | 'sub_agent';
+export type ContextAgentScope = 'main' | 'sub_agent' | 'multi_agent';
 export type ContextRunStatus = 'running' | 'completed' | 'error' | 'aborted';
+
+export interface PausedTargetInfo {
+  targetId: string;
+  sessionId: string;
+  scope: ContextAgentScope;
+  agentName: string;
+  method: 'compact' | 'sliding';
+  runId: string;
+  pausedAt: number;
+}
 
 export interface ContextRunRecord {
   id: string;

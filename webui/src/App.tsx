@@ -24,6 +24,7 @@ import {
   CalendarClock,
   History,
   ChevronUp,
+  Users,
 } from 'lucide-react';
 import { HomePage } from './pages/HomePage';
 import type { ProviderState } from './components/SettingsModal';
@@ -46,6 +47,12 @@ const CustomAgentsPage = lazy(() =>
 );
 const SkillsPage = lazy(() =>
   import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage }))
+);
+const MultiAgentPage = lazy(() =>
+  import('./pages/MultiAgentPage').then((m) => ({ default: m.MultiAgentPage }))
+);
+const MultiAgentChatPage = lazy(() =>
+  import('./pages/MultiAgentChatPage').then((m) => ({ default: m.MultiAgentChatPage }))
 );
 const SlidesPage = lazy(() =>
   import('./pages/SlidesPage').then((m) => ({ default: m.SlidesPage }))
@@ -104,6 +111,12 @@ const preloadSubAgentsPage = () => {
 const preloadCustomAgentsPage = () => {
   void import('./pages/CustomAgentsPage');
 };
+const preloadMultiAgentPage = () => {
+  void import('./pages/MultiAgentPage');
+};
+const preloadMultiAgentChatPage = () => {
+  void import('./pages/MultiAgentChatPage');
+};
 const preloadSkillsPage = () => {
   void import('./pages/SkillsPage');
 };
@@ -158,7 +171,9 @@ type ActivePageType =
   | 'acp'
   | 'automation'
   | 'checkpoints'
-  | 'profiles';
+  | 'profiles'
+  | 'multiagent'
+  | 'multiagentchat';
 
 interface SessionSummary {
   id: string;
@@ -184,8 +199,18 @@ function parseSessionIdFromLocation(loc: Location): string | null {
   return null;
 }
 
+function parseMultiAgentChatFromLocation(
+  loc: Location
+): { teamId: string; agentId?: string } | null {
+  const match = loc.pathname.match(/^\/multi-agent\/team\/([a-zA-Z0-9_-]+)(?:\/agent\/([a-zA-Z0-9_:-]+))?/);
+  if (!match) return null;
+  return { teamId: match[1], agentId: match[2] || undefined };
+}
+
 function parsePageFromLocation(loc: Location): ActivePageType {
   if (parseSessionIdFromLocation(loc)) return 'chat';
+  if (parseMultiAgentChatFromLocation(loc)) return 'multiagentchat';
+  if (loc.pathname.startsWith('/multi-agent')) return 'multiagent';
   if (loc.pathname.startsWith('/artifacts')) return 'artifacts';
   if (loc.pathname.startsWith('/sub-agents')) return 'subagents';
   if (loc.pathname.startsWith('/custom-agents')) return 'customagents';
@@ -264,6 +289,10 @@ export const App: React.FC = () => {
   const [activePage, setActivePage] = useState<ActivePageType>(() =>
     parsePageFromLocation(window.location)
   );
+  const [multiAgentChat, setMultiAgentChat] = useState<{
+    teamId: string;
+    agentId?: string;
+  } | null>(() => parseMultiAgentChatFromLocation(window.location));
 
   // Settings & Workspace state
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -395,6 +424,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onPopState = () => {
       setActiveSessionId(parseSessionIdFromLocation(window.location));
+      setMultiAgentChat(parseMultiAgentChatFromLocation(window.location));
       setActivePage(parsePageFromLocation(window.location));
     };
     window.addEventListener('popstate', onPopState);
@@ -413,6 +443,7 @@ export const App: React.FC = () => {
   const navigateToHome = () => {
     window.history.pushState({}, '', '/');
     setActiveSessionId(null);
+    setMultiAgentChat(null);
     setActivePage('home');
     setMobileSidebarOpen(false);
   };
@@ -420,6 +451,7 @@ export const App: React.FC = () => {
   const navigateToPage = (page: ActivePageType, pathUrl: string) => {
     window.history.pushState({}, '', pathUrl);
     setActiveSessionId(null);
+    setMultiAgentChat(null);
     setActivePage(page);
     setMobileSidebarOpen(false);
   };
@@ -428,7 +460,19 @@ export const App: React.FC = () => {
     const targetUrl = `/chat/session=${sessionId}`;
     window.history.pushState({}, '', targetUrl);
     setActiveSessionId(sessionId);
+    setMultiAgentChat(null);
     setActivePage('chat');
+    setMobileSidebarOpen(false);
+  };
+
+  const navigateToMultiAgentChat = (teamId: string, agentId?: string) => {
+    const url = agentId
+      ? `/multi-agent/team/${encodeURIComponent(teamId)}/agent/${encodeURIComponent(agentId)}`
+      : `/multi-agent/team/${encodeURIComponent(teamId)}`;
+    window.history.pushState({}, '', url);
+    setMultiAgentChat({ teamId, agentId });
+    setActiveSessionId(null);
+    setActivePage('multiagentchat');
     setMobileSidebarOpen(false);
   };
 
@@ -551,6 +595,33 @@ export const App: React.FC = () => {
           <SubAgentsPage
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
+          />
+        </Suspense>
+      );
+    }
+
+    if (activePage === 'multiagent') {
+      return (
+        <Suspense fallback={<PageSkeleton />}>
+          <MultiAgentPage
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onOpenTeamChat={navigateToMultiAgentChat}
+          />
+        </Suspense>
+      );
+    }
+
+    if (activePage === 'multiagentchat' && multiAgentChat) {
+      return (
+        <Suspense fallback={<PageSkeleton />}>
+          <MultiAgentChatPage
+            key={`${multiAgentChat.teamId}:${multiAgentChat.agentId || ''}`}
+            teamId={multiAgentChat.teamId}
+            initialAgentId={multiAgentChat.agentId}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onBackToTeams={() => navigateToPage('multiagent', '/multi-agent')}
           />
         </Suspense>
       );
@@ -851,6 +922,19 @@ export const App: React.FC = () => {
           >
             <Sparkles size={14} style={{ flexShrink: 0 }} />
             <span className="nav-label">Custom Agents</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-link ${
+              activePage === 'multiagent' || activePage === 'multiagentchat' ? 'is-active' : ''
+            }`}
+            title="Multi-Agent Teams"
+            onPointerEnter={preloadMultiAgentPage}
+            onClick={() => navigateToPage('multiagent', '/multi-agent')}
+          >
+            <Users size={14} style={{ flexShrink: 0 }} />
+            <span className="nav-label">Multi-Agent</span>
           </button>
 
           <button

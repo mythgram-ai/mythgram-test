@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import path from 'node:path';
 
+export interface MultiAgentToolTarget {
+  teamId: string;
+  agentId: string;
+  agentRole: 'leader' | 'member';
+}
+
 export interface ToolContext {
   sessionId: string;
   toolCallId?: string;
@@ -9,6 +15,8 @@ export interface ToolContext {
   workspace: string;
   visionSupport: boolean;
   isSubAgent?: boolean;
+  /** Present only when the tool runs inside a multi-agent team agent. */
+  multiAgent?: MultiAgentToolTarget;
   signal?: AbortSignal;
   onVisionAttachment?: (attachment: {
     type: 'image';

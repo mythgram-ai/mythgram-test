@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import {
+  ContextAgentScope,
   ContextManagementMode,
   ContextManagementSettings,
   ContextRunRecord,
@@ -99,7 +100,7 @@ const pausedTargets = new Map<
   {
     targetId: string;
     sessionId: string;
-    scope: 'main' | 'sub_agent';
+    scope: ContextAgentScope;
     agentName: string;
     method: 'compact' | 'sliding';
     runId: string;
@@ -357,7 +358,7 @@ export function getContextRunById(runId: string): ContextRunRecord | null {
 export function markTargetPausedForContext(info: {
   targetId: string;
   sessionId: string;
-  scope: 'main' | 'sub_agent';
+  scope: ContextAgentScope;
   agentName: string;
   method: 'compact' | 'sliding';
   runId: string;
@@ -397,7 +398,7 @@ export function getPausedTargetsForSession(sessionId: string) {
   const list: Array<{
     targetId: string;
     sessionId: string;
-    scope: 'main' | 'sub_agent';
+    scope: ContextAgentScope;
     agentName: string;
     method: 'compact' | 'sliding';
     runId: string;

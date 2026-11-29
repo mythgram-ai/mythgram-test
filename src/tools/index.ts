@@ -65,6 +65,10 @@ import {
   getConnectorToolDefinitionsSync,
   isConnectorToolName,
 } from '../connector/index.js';
+import {
+  ALL_MULTI_AGENT_TOOLS,
+  MULTI_AGENT_TOOL_NAME_SET,
+} from '../multi-agent/tools/registry.js';
 
 export * from './types.js';
 
@@ -126,9 +130,25 @@ export const ALL_TOOLS: MythgramTool<any>[] = [
   scheduleDeleteTool,
 ];
 
+/** Multi-agent team tools, registered in the same native tool registry. */
+export const MULTI_AGENT_TOOLS: MythgramTool<any>[] = ALL_MULTI_AGENT_TOOLS;
+
+const NATIVE_TOOLS_MAP = new Map<string, MythgramTool<any>>(
+  [...ALL_TOOLS, ...MULTI_AGENT_TOOLS].map((t) => [t.name, t])
+);
+
+/** Names of every native tool the user has (used to build multi-agent toolsets). */
+export function getAllNativeToolNames(): string[] {
+  return [...ALL_TOOLS, ...MULTI_AGENT_TOOLS].map((t) => t.name);
+}
+
 export const TOOLS_MAP = new Map<string, MythgramTool<any>>(
   ALL_TOOLS.map((t) => [t.name, t])
 );
+
+export const ALL_NATIVE_TOOLS_MAP = NATIVE_TOOLS_MAP;
+
+export { MULTI_AGENT_TOOL_NAME_SET };
 
 export const SUB_AGENT_ALLOWED_TOOLS: MythgramTool<any>[] = ALL_TOOLS.filter(
   (t) => !RESTRICTED_SUB_AGENT_TOOLS.has(t.name)
@@ -148,9 +168,10 @@ export function getOpenAIToolsList(
 ) {
   const allowed =
     allowedToolNames && allowedToolNames.length > 0 ? new Set(allowedToolNames) : null;
-  const native = (allowed ? ALL_TOOLS.filter((t) => allowed.has(t.name)) : ALL_TOOLS).map(
-    (t) => toOpenAIToolDefinition(t)
-  );
+  const nativeSource = allowed
+    ? [...ALL_TOOLS, ...MULTI_AGENT_TOOLS].filter((t) => allowed.has(t.name))
+    : ALL_TOOLS;
+  const native = nativeSource.map((t) => toOpenAIToolDefinition(t));
   const mcp = getMcpOpenAIToolDefinitions().filter(
     (def) => !allowed || allowed.has(def.function.name)
   );
@@ -170,7 +191,11 @@ export function getSubAgentOpenAIToolsList(
 ) {
   const allowedSet =
     allowedToolNames && allowedToolNames.length > 0
-      ? new Set(allowedToolNames.filter((n) => !RESTRICTED_SUB_AGENT_TOOLS.has(n)))
+      ? new Set(
+          allowedToolNames.filter(
+            (n) => !RESTRICTED_SUB_AGENT_TOOLS.has(n) && !MULTI_AGENT_TOOL_NAME_SET.has(n)
+          )
+        )
       : null;
 
   const native = SUB_AGENT_ALLOWED_TOOLS.filter((t) =>
@@ -193,6 +218,11 @@ export async function executeNativeTool(
       `Tool "${toolName}" is restricted and cannot be executed by a sub-agent.`
     );
   }
+  if (MULTI_AGENT_TOOL_NAME_SET.has(toolName) && !context.multiAgent) {
+    throw new Error(
+      `Tool "${toolName}" is only available inside a multi-agent team.`
+    );
+  }
   if (isMcpToolName(toolName)) {
     return await executeMcpTool(toolName, rawArgs || {}, {
       subAgent: Boolean(context.isSubAgent),
@@ -209,7 +239,7 @@ export async function executeNativeTool(
     }
     return await executeConnectorTool(toolName, rawArgs || {});
   }
-  const tool = TOOLS_MAP.get(toolName);
+  const tool = ALL_NATIVE_TOOLS_MAP.get(toolName);
   if (!tool) {
     throw new Error(`Unknown native tool: ${toolName}`);
   }

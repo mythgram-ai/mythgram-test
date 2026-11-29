@@ -54,6 +54,80 @@ export interface SubAgentRunRow {
   updated_at: number;
 }
 
+export type MultiAgentRole = 'leader' | 'member';
+
+export interface MultiAgentTeamRow {
+  id: string;
+  name: string;
+  description: string;
+  leader_name: string;
+  leader_description: string;
+  leader_system_prompt: string;
+  leader_logo?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MultiAgentMemberRow {
+  id: string;
+  team_id: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  logo?: string | null;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/**
+ * One chat thread per agent inside a multi-agent team. The leader and every member
+ * own an independent conversation with its own LLM context.
+ */
+export interface MultiAgentThreadRow {
+  id: string;
+  team_id: string;
+  agent_id: string;
+  agent_role: MultiAgentRole;
+  agent_name: string;
+  status: 'idle' | 'running' | 'completed' | 'aborted' | 'error';
+  context_tokens: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/** A single delivered agent-to-agent message inside a thread. */
+export interface MultiAgentConversationRow {
+  id: string;
+  team_id: string;
+  thread_id: string;
+  from_agent_id: string;
+  from_agent_name: string;
+  from_agent_role: MultiAgentRole;
+  to_agent_id: string;
+  to_agent_name: string;
+  to_agent_role: MultiAgentRole;
+  kind: 'task' | 'message' | 'report' | 'peer';
+  content: string;
+  created_at: number;
+}
+
+/** Messages waiting for an agent that could not be delivered while it was busy. */
+export interface MultiAgentQueueRow {
+  id: string;
+  team_id: string;
+  to_agent_id: string;
+  to_agent_name: string;
+  from_agent_id: string;
+  from_agent_name: string;
+  from_agent_role: MultiAgentRole;
+  kind: 'report' | 'message' | 'peer' | 'task';
+  content: string;
+  status: 'pending' | 'delivered';
+  created_at: number;
+  delivered_at?: number | null;
+}
+
 export interface MemoryAgentRunRow {
   id: string;
   session_id: string;
@@ -268,6 +342,81 @@ class MythgramDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_memory_agent_runs_session ON memory_agent_runs(session_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS multi_agent_teams (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        leader_name TEXT NOT NULL,
+        leader_description TEXT NOT NULL DEFAULT '',
+        leader_system_prompt TEXT NOT NULL DEFAULT '',
+        leader_logo TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS multi_agent_members (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        system_prompt TEXT NOT NULL DEFAULT '',
+        logo TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_members_team ON multi_agent_members(team_id, sort_order);
+
+      CREATE TABLE IF NOT EXISTS multi_agent_threads (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        agent_role TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'idle',
+        context_tokens INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_multi_agent_threads_agent ON multi_agent_threads(team_id, agent_id);
+
+      CREATE TABLE IF NOT EXISTS multi_agent_conversations (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        from_agent_id TEXT NOT NULL,
+        from_agent_name TEXT NOT NULL,
+        from_agent_role TEXT NOT NULL,
+        to_agent_id TEXT NOT NULL,
+        to_agent_name TEXT NOT NULL,
+        to_agent_role TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'message',
+        content TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_conversations_thread ON multi_agent_conversations(thread_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_conversations_team ON multi_agent_conversations(team_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS multi_agent_queue (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        to_agent_id TEXT NOT NULL,
+        to_agent_name TEXT NOT NULL,
+        from_agent_id TEXT NOT NULL,
+        from_agent_name TEXT NOT NULL,
+        from_agent_role TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'report',
+        content TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        delivered_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_queue_team ON multi_agent_queue(team_id, to_agent_id, status, created_at);
 
       CREATE TABLE IF NOT EXISTS slide_projects (
         id TEXT PRIMARY KEY,
@@ -692,6 +841,316 @@ class MythgramDatabase {
       `SELECT * FROM sub_agent_runs WHERE parent_session_id = ? ORDER BY created_at ASC`
     );
     return stmt.all(parentSessionId) as unknown as SubAgentRunRow[];
+  }
+
+  // ==================== MULTI-AGENT TEAM METHODS ====================
+
+  public upsertMultiAgentTeam(team: MultiAgentTeamRow): MultiAgentTeamRow {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_teams (
+        id, name, description, leader_name, leader_description, leader_system_prompt, leader_logo, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        leader_name = excluded.leader_name,
+        leader_description = excluded.leader_description,
+        leader_system_prompt = excluded.leader_system_prompt,
+        leader_logo = excluded.leader_logo,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      team.id,
+      team.name,
+      team.description,
+      team.leader_name,
+      team.leader_description,
+      team.leader_system_prompt,
+      team.leader_logo ?? null,
+      team.created_at,
+      team.updated_at
+    );
+    return team;
+  }
+
+  public getMultiAgentTeam(teamId: string): MultiAgentTeamRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM multi_agent_teams WHERE id = ?`)
+      .get(teamId) as unknown as MultiAgentTeamRow | undefined;
+    return row || null;
+  }
+
+  public listMultiAgentTeams(): MultiAgentTeamRow[] {
+    return this.db
+      .prepare(`SELECT * FROM multi_agent_teams ORDER BY created_at ASC`)
+      .all() as unknown as MultiAgentTeamRow[];
+  }
+
+  public deleteMultiAgentTeam(teamId: string): void {
+    this.flushRamToSqlite();
+    const threads = this.listMultiAgentThreads(teamId);
+    for (const thread of threads) {
+      for (const [msgId, buf] of this.ramMessages.entries()) {
+        if (buf.sessionId === thread.id) this.ramMessages.delete(msgId);
+      }
+      this.sessionRamMessages.delete(thread.id);
+      this.db.prepare(`DELETE FROM messages WHERE session_id = ?`).run(thread.id);
+      this.db
+        .prepare(`DELETE FROM tool_activities WHERE session_id = ?`)
+        .run(thread.id);
+    }
+    this.db.prepare(`DELETE FROM multi_agent_members WHERE team_id = ?`).run(teamId);
+    this.db.prepare(`DELETE FROM multi_agent_threads WHERE team_id = ?`).run(teamId);
+    this.db
+      .prepare(`DELETE FROM multi_agent_conversations WHERE team_id = ?`)
+      .run(teamId);
+    this.db.prepare(`DELETE FROM multi_agent_queue WHERE team_id = ?`).run(teamId);
+    this.db.prepare(`DELETE FROM multi_agent_teams WHERE id = ?`).run(teamId);
+  }
+
+  // ==================== MULTI-AGENT MEMBER METHODS ====================
+
+  public upsertMultiAgentMember(member: MultiAgentMemberRow): MultiAgentMemberRow {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_members (
+        id, team_id, name, description, system_prompt, logo, sort_order, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        system_prompt = excluded.system_prompt,
+        logo = excluded.logo,
+        sort_order = excluded.sort_order,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      member.id,
+      member.team_id,
+      member.name,
+      member.description,
+      member.system_prompt,
+      member.logo ?? null,
+      member.sort_order,
+      member.created_at,
+      member.updated_at
+    );
+    return member;
+  }
+
+  public getMultiAgentMember(memberId: string): MultiAgentMemberRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM multi_agent_members WHERE id = ?`)
+      .get(memberId) as unknown as MultiAgentMemberRow | undefined;
+    return row || null;
+  }
+
+  public listMultiAgentMembers(teamId: string): MultiAgentMemberRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM multi_agent_members WHERE team_id = ? ORDER BY sort_order ASC, created_at ASC`
+      )
+      .all(teamId) as unknown as MultiAgentMemberRow[];
+  }
+
+  public deleteMultiAgentMember(memberId: string): void {
+    this.flushRamToSqlite();
+    const thread = this.db
+      .prepare(`SELECT id FROM multi_agent_threads WHERE agent_id = ?`)
+      .get(memberId) as { id: string } | undefined;
+    if (thread) {
+      for (const [msgId, buf] of this.ramMessages.entries()) {
+        if (buf.sessionId === thread.id) this.ramMessages.delete(msgId);
+      }
+      this.sessionRamMessages.delete(thread.id);
+      this.db.prepare(`DELETE FROM messages WHERE session_id = ?`).run(thread.id);
+      this.db
+        .prepare(`DELETE FROM tool_activities WHERE session_id = ?`)
+        .run(thread.id);
+      this.db
+        .prepare(`DELETE FROM multi_agent_conversations WHERE thread_id = ?`)
+        .run(thread.id);
+      this.db.prepare(`DELETE FROM multi_agent_threads WHERE id = ?`).run(thread.id);
+    }
+    this.db
+      .prepare(`DELETE FROM multi_agent_queue WHERE to_agent_id = ?`)
+      .run(memberId);
+    this.db.prepare(`DELETE FROM multi_agent_members WHERE id = ?`).run(memberId);
+  }
+
+  // ==================== MULTI-AGENT THREAD METHODS ====================
+
+  public getMultiAgentThread(threadId: string): MultiAgentThreadRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM multi_agent_threads WHERE id = ?`)
+      .get(threadId) as unknown as MultiAgentThreadRow | undefined;
+    return row || null;
+  }
+
+  public getMultiAgentThreadByAgent(
+    teamId: string,
+    agentId: string
+  ): MultiAgentThreadRow | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM multi_agent_threads WHERE team_id = ? AND agent_id = ?`
+      )
+      .get(teamId, agentId) as unknown as MultiAgentThreadRow | undefined;
+    return row || null;
+  }
+
+  public listMultiAgentThreads(teamId: string): MultiAgentThreadRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM multi_agent_threads WHERE team_id = ? ORDER BY created_at ASC`
+      )
+      .all(teamId) as unknown as MultiAgentThreadRow[];
+  }
+
+  public upsertMultiAgentThread(thread: MultiAgentThreadRow): MultiAgentThreadRow {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_threads (
+        id, team_id, agent_id, agent_role, agent_name, status, context_tokens, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        agent_name = excluded.agent_name,
+        status = excluded.status,
+        context_tokens = excluded.context_tokens,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      thread.id,
+      thread.team_id,
+      thread.agent_id,
+      thread.agent_role,
+      thread.agent_name,
+      thread.status,
+      thread.context_tokens,
+      thread.created_at,
+      thread.updated_at
+    );
+    return thread;
+  }
+
+  public updateMultiAgentThreadStatus(
+    threadId: string,
+    status: MultiAgentThreadRow['status'],
+    contextTokens?: number
+  ) {
+    this.db
+      .prepare(
+        `UPDATE multi_agent_threads SET status = ?, context_tokens = COALESCE(?, context_tokens), updated_at = ? WHERE id = ?`
+      )
+      .run(status, contextTokens ?? null, Date.now(), threadId);
+  }
+
+  // ==================== MULTI-AGENT CONVERSATION METHODS ====================
+
+  public insertMultiAgentConversation(
+    entry: MultiAgentConversationRow
+  ): MultiAgentConversationRow {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_conversations (
+        id, team_id, thread_id, from_agent_id, from_agent_name, from_agent_role,
+        to_agent_id, to_agent_name, to_agent_role, kind, content, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+    stmt.run(
+      entry.id,
+      entry.team_id,
+      entry.thread_id,
+      entry.from_agent_id,
+      entry.from_agent_name,
+      entry.from_agent_role,
+      entry.to_agent_id,
+      entry.to_agent_name,
+      entry.to_agent_role,
+      entry.kind,
+      entry.content,
+      entry.created_at
+    );
+    return entry;
+  }
+
+  public listMultiAgentConversations(
+    teamId: string,
+    limit: number = 500
+  ): MultiAgentConversationRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM multi_agent_conversations WHERE team_id = ? ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(teamId, limit) as unknown as MultiAgentConversationRow[];
+    return rows.reverse();
+  }
+
+  public listMultiAgentThreadConversations(
+    threadId: string,
+    limit: number = 500
+  ): MultiAgentConversationRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM multi_agent_conversations WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(threadId, limit) as unknown as MultiAgentConversationRow[];
+    return rows.reverse();
+  }
+
+  // ==================== MULTI-AGENT QUEUE METHODS ====================
+
+  public enqueueMultiAgentMessage(entry: MultiAgentQueueRow): MultiAgentQueueRow {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_queue (
+        id, team_id, to_agent_id, to_agent_name, from_agent_id, from_agent_name, from_agent_role, kind, content, status, created_at, delivered_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+    stmt.run(
+      entry.id,
+      entry.team_id,
+      entry.to_agent_id,
+      entry.to_agent_name,
+      entry.from_agent_id,
+      entry.from_agent_name,
+      entry.from_agent_role,
+      entry.kind,
+      entry.content,
+      entry.status,
+      entry.created_at,
+      entry.delivered_at ?? null
+    );
+    return entry;
+  }
+
+  public listPendingMultiAgentQueue(teamId: string, toAgentId?: string): MultiAgentQueueRow[] {
+    if (toAgentId) {
+      return this.db
+        .prepare(
+          `SELECT * FROM multi_agent_queue WHERE team_id = ? AND to_agent_id = ? AND status = 'pending' ORDER BY created_at ASC`
+        )
+        .all(teamId, toAgentId) as unknown as MultiAgentQueueRow[];
+    }
+    return this.db
+      .prepare(
+        `SELECT * FROM multi_agent_queue WHERE team_id = ? AND status = 'pending' ORDER BY created_at ASC`
+      )
+      .all(teamId) as unknown as MultiAgentQueueRow[];
+  }
+
+  public getMultiAgentQueueItem(id: string): MultiAgentQueueRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM multi_agent_queue WHERE id = ?`)
+      .get(id) as unknown as MultiAgentQueueRow | undefined;
+    return row || null;
+  }
+
+  public markMultiAgentQueueDelivered(ids: string[]): void {
+    if (!ids || ids.length === 0) return;
+    const now = Date.now();
+    const stmt = this.db.prepare(
+      `UPDATE multi_agent_queue SET status = 'delivered', delivered_at = ? WHERE id = ?`
+    );
+    for (const id of ids) stmt.run(now, id);
   }
 
   // ==================== MEMORY AGENT RUN METHODS ====================
