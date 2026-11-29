@@ -328,6 +328,13 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
 
       es.addEventListener('memory_timer', (e: MessageEvent) => {
         const evt = JSON.parse(e.data);
+        if (evt?.payload?.settings) {
+          setSettings({
+            enabled: Boolean(evt.payload.settings.enabled),
+            intervalMinutes:
+              Number(evt.payload.settings.intervalMinutes) || DEFAULT_SETTINGS.intervalMinutes,
+          });
+        }
         if (evt?.payload?.timing) setTiming(evt.payload.timing);
       });
 
@@ -527,7 +534,9 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
     timing.nextRunAt && timing.nextRunAt > now ? timing.nextRunAt - now : 0;
   const intervalMinutes = Math.max(
     1,
-    Math.round((timing.intervalMs || DEFAULT_TIMING.intervalMs) / 60000)
+    Math.round(
+      settings.intervalMinutes || timing.intervalMs / 60000 || DEFAULT_SETTINGS.intervalMinutes
+    )
   );
 
   let timingText = `Idle — send a message to start the ${intervalMinutes}-minute countdown.`;

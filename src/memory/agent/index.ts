@@ -233,7 +233,10 @@ function emitTiming(sessionId: string) {
   memoryAgentEvents.emit({
     type: 'memory_timer',
     sessionId,
-    payload: { timing: getMemoryAgentTiming(sessionId) },
+    payload: {
+      timing: getMemoryAgentTiming(sessionId),
+      settings: getMemoryAgentSettings(),
+    },
     timestamp: Date.now(),
   });
 }
