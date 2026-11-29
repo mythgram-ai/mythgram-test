@@ -254,6 +254,8 @@ export const App: React.FC = () => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [showSidebarSearch, setShowSidebarSearch] = useState(false);
+  const [sessionToast, setSessionToast] = useState('');
+  const sessionToastTimer = useRef<number | undefined>(undefined);
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() =>
@@ -457,10 +459,19 @@ export const App: React.FC = () => {
 
   const handleDeleteSession = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+    const res = await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
     await loadSessions(true);
     if (activeSessionId === id) {
       navigateToHome();
+    }
+    if (data.memoryAgent?.wasRunning) {
+      setSessionToast(
+        data.memoryAgent.message ||
+          'Memory Agent was running for this chat and has been stopped.'
+      );
+      if (sessionToastTimer.current) window.clearTimeout(sessionToastTimer.current);
+      sessionToastTimer.current = window.setTimeout(() => setSessionToast(''), 6000);
     }
   };
 
@@ -1251,6 +1262,15 @@ export const App: React.FC = () => {
             </div>
             <span className="spinner" />
           </div>
+        </div>
+      )}
+
+      {sessionToast && (
+        <div className="automation-toast" role="status">
+          <span>{sessionToast}</span>
+          <button type="button" onClick={() => setSessionToast('')} title="Dismiss">
+            <X size={12} />
+          </button>
         </div>
       )}
     </div>

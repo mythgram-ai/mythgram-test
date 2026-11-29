@@ -2166,10 +2166,22 @@ app.post('/api/sessions/:id/interactive-response', async (c) => {
 
 app.delete('/api/sessions/:id', (c) => {
   const id = c.req.param('id');
+  const timing = getMemoryAgentTiming(id);
+  const wasRunning =
+    timing.running || db.listMemoryAgentRuns(id, 1000).some((run) => run.status === 'running');
   abortSessionRun(id);
   stopMemoryAgentForSession(id);
   db.deleteSession(id);
-  return c.json({ ok: true });
+  return c.json({
+    ok: true,
+    memoryAgent: {
+      wasRunning,
+      wasPending: timing.pending,
+      message: wasRunning
+        ? 'Memory Agent was running for this chat and has been stopped because the chat was deleted.'
+        : null,
+    },
+  });
 });
 
 app.post('/api/sessions/:id/prompt', async (c) => {

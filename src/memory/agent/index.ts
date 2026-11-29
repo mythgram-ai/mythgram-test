@@ -292,6 +292,14 @@ export function stopMemoryAgentTiming(sessionId: string): MemoryAgentTiming {
 }
 
 async function handleTimer(sessionId: string) {
+  // A queued timer must never wake a chat that has already been deleted.
+  if (!db.getSession(sessionId)) {
+    clearTimer(sessionId);
+    db.setSetting(pendingKey(sessionId), '0');
+    db.setSetting(lastInputKey(sessionId), '0');
+    return;
+  }
+
   const settings = getMemoryAgentSettings();
   if (!settings.enabled) {
     db.setSetting(pendingKey(sessionId), '0');
@@ -626,6 +634,8 @@ export async function runMemoryAgentForSession(
 
   let forwardUnsub: (() => void) | null = null;
   try {
+    // The chat may have been deleted after the initial lookup but before the run row exists.
+    if (!db.getSession(sessionId)) return null;
     db.upsertMemoryAgentRun(run);
     db.setStreamActive(runId, true);
 

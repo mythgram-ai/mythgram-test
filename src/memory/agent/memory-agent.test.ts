@@ -7,6 +7,8 @@ import {
   getMemoryAgentSettingsLimits,
   getMemoryAgentTiming,
   noteUserInput,
+  runMemoryAgentForSession,
+  stopMemoryAgentForSession,
   stopMemoryAgentTiming,
   updateMemoryAgentSettings,
   MEMORY_AGENT_INTERVAL_MS,
@@ -120,6 +122,19 @@ export async function testMemoryAgentSystem() {
     assert.ok(restarted.lastInputAt && restarted.lastInputAt > 0);
     assert.equal(restarted.nextRunAt, restarted.lastInputAt! + 7 * 60 * 1000);
     stopMemoryAgentTiming(sessionId);
+
+    // Deleting a chat cancels its countdown and prevents a new build.
+    noteUserInput(sessionId);
+    stopMemoryAgentForSession(sessionId);
+    const afterDelete = getMemoryAgentTiming(sessionId);
+    assert.equal(afterDelete.pending, false);
+    assert.equal(afterDelete.lastInputAt, null);
+    assert.equal(afterDelete.nextRunAt, null);
+    assert.equal(
+      await runMemoryAgentForSession(`deleted_${Date.now()}`, 'manual'),
+      null,
+      'a deleted chat must not start a memory build'
+    );
 
     // Invalid intervals are rejected without changing persisted settings.
     const beforeInvalid = getMemoryAgentSettings();
