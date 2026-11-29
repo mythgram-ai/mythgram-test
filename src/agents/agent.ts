@@ -8,6 +8,10 @@ import { abortSubAgentsForSession } from './sub-agent.js';
 import { cancelPendingInteractionsForSession } from '../tools/interactive-store.js';
 import { buildMemoryContext, isFirstUserRequest } from '../memory/index.js';
 import { getCustomAgentForSession, CustomAgentDefinition } from '../custom-agents/index.js';
+import {
+  prepareManagedAgentContext,
+  contextEvents,
+} from '../context/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,6 +26,7 @@ export interface StreamEvent {
     | 'tool_call_start'
     | 'tool_call_done'
     | 'context_usage'
+    | 'context_management'
     | 'network_waiting'
     | 'ui_action'
     | 'sub_agent_status'
@@ -67,6 +72,24 @@ class AgentEventBus {
 }
 
 export const agentEvents = new AgentEventBus();
+
+// Bridge context management events onto the session SSE bus so active chats get instant updates
+contextEvents.subscribeAll((evt) => {
+  agentEvents.emit({
+    type: 'context_management',
+    sessionId: evt.sessionId,
+    payload: evt,
+    timestamp: evt.timestamp,
+  });
+  if (evt.targetId && evt.targetId !== evt.sessionId) {
+    agentEvents.emit({
+      type: 'context_management',
+      sessionId: evt.targetId,
+      payload: evt,
+      timestamp: evt.timestamp,
+    });
+  }
+});
 
 // Active AbortControllers per running session (supports concurrent multi-session execution)
 const activeAbortControllers = new Map<string, AbortController>();
@@ -224,50 +247,25 @@ export async function runAgentLoop(sessionId: string): Promise<void> {
       );
       const historyRows = db.getSessionMessages(sessionId);
 
-      // Build OpenAI-compatible messages array
-      const apiMessages: any[] = [
-        {
-          role: 'system',
-          content: systemPrompt,
-        },
-      ];
+      // Pause main agent loop if context threshold is reached (90% Compaction / 99% Sliding Window),
+      // execute the active context management method, and seamlessly resume with managed messages.
+      const managedContext = await prepareManagedAgentContext({
+        sessionId,
+        targetId: sessionId,
+        scope: 'main',
+        agentName: customAgent?.name || 'Mythgram Main Agent',
+        providerId: currentSession.provider_id,
+        modelId: currentSession.model_id,
+        contextWindow: providerCreds.contextWindow,
+        systemPrompt,
+        historyRows,
+        signal: abortController.signal,
+      });
 
-      let totalContextTokens = estimateTokens(systemPrompt);
+      if (abortController.signal.aborted) break;
 
-      for (const row of historyRows) {
-        if (row.role === 'system') continue;
-        totalContextTokens += row.tokens || estimateTokens(row.content);
-
-        if (row.role === 'assistant') {
-          const msg: any = {
-            role: 'assistant',
-            content: row.content || null,
-          };
-          if (row.tool_calls) {
-            try {
-              const parsedCalls = JSON.parse(row.tool_calls);
-              if (Array.isArray(parsedCalls) && parsedCalls.length > 0) {
-                msg.tool_calls = parsedCalls;
-              }
-            } catch {
-              // ignore
-            }
-          }
-          apiMessages.push(msg);
-        } else if (row.role === 'tool') {
-          apiMessages.push({
-            role: 'tool',
-            tool_call_id: row.tool_call_id || 'call_unknown',
-            name: row.name,
-            content: row.content,
-          });
-        } else if (row.role === 'user') {
-          apiMessages.push({
-            role: 'user',
-            content: row.content,
-          });
-        }
-      }
+      const apiMessages: any[] = managedContext.apiMessages;
+      let totalContextTokens = managedContext.totalContextTokens;
 
       // If read_image attached any vision inputs in the previous step, inject them as multimodal user content
       if (pendingVisionQueue.length > 0 && visionSupported) {

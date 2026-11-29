@@ -3,8 +3,23 @@
 Mythgram is an autonomous, general-purpose AI software engineering and operations agent that runs directly on your local computer with 35 native function-calling tools, multi-session background execution, sub-agent orchestration, artifacts & skills management, interactive slide decks, high-throughput SQLite + RAM buffered streaming, and a responsive developer workspace UI.
 
 ## Live Service URLs
-- **Frontend WebUI (Port 2000)**: `https://2000-izglh5qn65qt0ga0q9pgl-d0b9e1e2.sandbox.novita.ai` (or `http://localhost:2000`)
-- **Backend API & SSE/WS Server (Port 1000)**: `https://1000-izglh5qn65qt0ga0q9pgl-d0b9e1e2.sandbox.novita.ai` (or `http://localhost:1000`)
+- **Frontend WebUI (Port 3000)**: `https://3000-i24wekv4e7vmid1rn4vl4-02b9cc79.sandbox.novita.ai` (or `http://localhost:3000`)
+- **Backend API & SSE/WS Server (Port 3001)**: `http://127.0.0.1:3001` (proxied automatically via `/api` on Port 3000)
+
+## Context Management Systems (`src/context`)
+1. **Context Compaction (`src/context/compact` — Selected by Default)**:
+   - Triggers when active LLM context reaches **90%** of the model's context window (configurable in **Settings → Context**).
+   - Pauses the executing Main Agent or Sub-Agent, sends all prior conversation & tool execution history (excluding the **System Prompt** and **Latest User Input**, which remain untouched) to the Compaction Summary Agent (`src/context/compact/agent.ts`).
+   - Uses the exact same LLM provider, base URL, API key, headers, and model as the user's active agent, with **no token budget limit**.
+   - Streams reasoning/thinking into a dedicated separate block while emitting **only the pure continuation summary** as final output.
+   - Replaces the active LLM context with `[System Prompt + Compacted Summary + Latest User Input]`, then resumes the paused agent.
+2. **Sliding Window (`src/context/sliding`)**:
+   - Triggers when active LLM context reaches **99%** of the model's context window and removes **30%** of the oldest eligible context.
+   - Strictly protects and leaves untouched: **System Prompt**, **Memory** (`memory_search` & `.mythgram/memory` reads), **Knowledge** (`knowledge_search` & `.mythgram/knowledge` reads), and **Latest User Input** (old user inputs are eligible for removal).
+3. **Shared Main + Sub-Agent Engine & Live UI Controls**:
+   - Shared across both `src/agents/agent.ts` and `src/agents/sub-agent.ts`.
+   - Lazy/on-demand loaded **Settings → Context** section (`webui/src/components/settings/ContextSettings.tsx`).
+   - Top-bar **Summary Agent** button on the Chat page (`webui/src/components/SummaryAgentModal.tsx`) showing live SSE streaming of reasoning blocks, pure summary output, pause/resume banners, token savings, and manual trigger controls.
 
 ## Completed Features & Systems
 1. **35 Native Function-Calling Tools (Zod Schemas)**:

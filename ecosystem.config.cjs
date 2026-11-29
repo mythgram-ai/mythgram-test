@@ -7,7 +7,7 @@ module.exports = {
       args: 'tsx src/index.ts',
       env: {
         NODE_ENV: 'development',
-        PORT: 1000,
+        PORT: 3001,
         MYTHGRAM_START_DIR: '/home/user/webapp',
       },
       watch: false,
@@ -21,7 +21,8 @@ module.exports = {
       args: 'run dev',
       env: {
         NODE_ENV: 'development',
-        PORT: 2000,
+        PORT: 3000,
+        MYTHGRAM_BACKEND_URL: 'http://127.0.0.1:3001',
       },
       watch: false,
       instances: 1,

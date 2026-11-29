@@ -494,6 +494,28 @@ class MythgramDatabase {
     return Array.from(mergedMap.values()).sort((a, b) => a.created_at - b.created_at);
   }
 
+  public deleteMessagesByIds(sessionId: string, messageIds: string[]) {
+    if (!messageIds || messageIds.length === 0) return;
+    this.flushRamToSqlite();
+    const idSet = new Set(messageIds);
+    for (const msgId of idSet) {
+      this.ramMessages.delete(msgId);
+    }
+    const existingList = this.sessionRamMessages.get(sessionId);
+    if (existingList) {
+      this.sessionRamMessages.set(
+        sessionId,
+        existingList.filter((id) => !idSet.has(id))
+      );
+    }
+    const delStmt = this.db.prepare(
+      `DELETE FROM messages WHERE session_id = ? AND id = ?`
+    );
+    for (const msgId of idSet) {
+      delStmt.run(sessionId, msgId);
+    }
+  }
+
   // ==================== SESSION METHODS ====================
 
   public createSession(session: SessionRow): SessionRow {

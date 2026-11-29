@@ -11,6 +11,7 @@ import {
   Sliders,
   Plug,
   Globe,
+  Layers,
 } from 'lucide-react';
 
 export interface ModelMetadata {
@@ -53,6 +54,12 @@ interface SettingsModalProps {
 const WebSearchSettings = lazy(() =>
   import('./settings/WebSearchSettings').then((m) => ({ default: m.WebSearchSettings }))
 );
+const ContextSettings = lazy(() =>
+  import('./settings/ContextSettings').then((m) => ({ default: m.ContextSettings }))
+);
+const preloadContextSettings = () => {
+  void import('./settings/ContextSettings');
+};
 
 const PRESET_EFFORTS = ['default', 'low', 'medium', 'high', 'max'];
 
@@ -74,7 +81,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [activeSection, setActiveSection] = useState<
-    'models' | 'connectors' | 'websearch'
+    'models' | 'connectors' | 'websearch' | 'context'
   >('models');
   const [connectorSettings, setConnectorSettings] = useState<{
     configured: boolean;
@@ -359,6 +366,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Globe size={14} />
             <span>Web Search</span>
           </button>
+          <button
+            type="button"
+            className={`nav-link ${activeSection === 'context' ? 'is-active' : ''}`}
+            onPointerEnter={preloadContextSettings}
+            onFocus={preloadContextSettings}
+            onClick={() => setActiveSection('context')}
+          >
+            <Layers size={14} />
+            <span>Context</span>
+          </button>
         </div>
 
         {/* Settings Main Panel */}
@@ -370,6 +387,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'Application Connectors'
                   : activeSection === 'websearch'
                   ? 'Web Search & Scraping'
+                  : activeSection === 'context'
+                  ? 'Context Management'
                   : 'LLM Models & Providers'}
               </span>
               <span className="topbar-badge">
@@ -379,6 +398,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : 'Composio not configured'
                   : activeSection === 'websearch'
                   ? 'DuckDuckGo, Tavily, Exa, SerpAPI'
+                  : activeSection === 'context'
+                  ? 'Compaction & Sliding Window'
                   : `Active: ${activeProvider} / ${activeModel}`}
               </span>
             </div>
@@ -518,6 +539,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
               >
                 <WebSearchSettings />
+              </Suspense>
+            ) : activeSection === 'context' ? (
+              <Suspense
+                fallback={
+                  <div className="settings-pane-loading">
+                    <div className="spinner" />
+                    <span>Loading context settings on demand…</span>
+                  </div>
+                }
+              >
+                <ContextSettings />
               </Suspense>
             ) : (
               <div className="settings-models-pane">

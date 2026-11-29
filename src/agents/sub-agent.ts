@@ -10,6 +10,7 @@ import {
 } from '../sub-agents/index.js';
 import { agentEvents, streamChatCompletionWithRetry } from './agent.js';
 import { isMcpToolName } from '../mcp/index.js';
+import { prepareManagedAgentContext } from '../context/index.js';
 
 // Map of parentSessionId -> Set of AbortControllers for all active sub-agents in that session
 const sessionSubAgentAbortControllers = new Map<string, Set<AbortController>>();
@@ -208,45 +209,26 @@ export async function runSingleSubAgent(
 - Execute all required steps using your native tools until your assigned task is 100% complete, then respond with a clear, comprehensive final output.`;
 
         const historyRows = db.getSessionMessages(runId);
-        const apiMessages: any[] = [
-          {
-            role: 'system',
-            content: subSystemPrompt,
-          },
-        ];
 
-        for (const row of historyRows) {
-          if (row.role === 'system') continue;
-          if (row.role === 'assistant') {
-            const msg: any = {
-              role: 'assistant',
-              content: row.content || null,
-            };
-            if (row.tool_calls) {
-              try {
-                const parsedCalls = JSON.parse(row.tool_calls);
-                if (Array.isArray(parsedCalls) && parsedCalls.length > 0) {
-                  msg.tool_calls = parsedCalls;
-                }
-              } catch {
-                // ignore
-              }
-            }
-            apiMessages.push(msg);
-          } else if (row.role === 'tool') {
-            apiMessages.push({
-              role: 'tool',
-              tool_call_id: row.tool_call_id || 'call_unknown',
-              name: row.name,
-              content: row.content,
-            });
-          } else if (row.role === 'user') {
-            apiMessages.push({
-              role: 'user',
-              content: row.content,
-            });
-          }
-        }
+        // Shared context management system for sub-agents:
+        // Pauses sub-agent execution when threshold is reached, executes Compaction (90%) or Sliding Window (99%),
+        // and resumes sub-agent execution with managed context.
+        const managedContext = await prepareManagedAgentContext({
+          sessionId: req.parentSessionId,
+          targetId: runId,
+          scope: 'sub_agent',
+          agentName: `Sub-Agent: ${subAgentDef.name}`,
+          providerId,
+          modelId,
+          contextWindow: providerCreds.contextWindow,
+          systemPrompt: subSystemPrompt,
+          historyRows,
+          signal: abortController.signal,
+        });
+
+        if (abortController.signal.aborted) break;
+
+        const apiMessages: any[] = managedContext.apiMessages;
 
         if (pendingVisionQueue.length > 0 && visionSupported) {
           const visionParts: any[] = [

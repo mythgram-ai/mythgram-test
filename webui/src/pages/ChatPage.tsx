@@ -21,6 +21,8 @@ import {
   Bot,
   Presentation,
   ListTodo,
+  Sparkles,
+  PauseCircle,
 } from 'lucide-react';
 import { PromptBox } from '../components/PromptBox';
 import type { UploadedAttachment } from '../components/PromptBox';
@@ -56,6 +58,12 @@ const SlidesTab = lazy(() =>
 const ContextDashboard = lazy(() =>
   import('../components/ContextDashboard').then((m) => ({ default: m.ContextDashboard }))
 );
+const SummaryAgentModal = lazy(() =>
+  import('../components/SummaryAgentModal').then((m) => ({ default: m.SummaryAgentModal }))
+);
+const preloadSummaryAgentModal = () => {
+  void import('../components/SummaryAgentModal');
+};
 
 interface MessageItem {
   id: string;
@@ -213,6 +221,10 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const [sessionModel, setSessionModel] = useState('');
   const [sessionProvider, setSessionProvider] = useState('');
   const [contextOpen, setContextOpen] = useState(false);
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
+  const [contextRunsCount, setContextRunsCount] = useState(0);
+  const [isSummaryStreaming, setIsSummaryStreaming] = useState(false);
+  const [pausedContextLabel, setPausedContextLabel] = useState<string | null>(null);
   const [sessionWorkspace, setSessionWorkspace] = useState(workspace);
 
   // Right Panel State
@@ -288,6 +300,22 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           if (Array.isArray(data.pendingInteractions)) {
             setPendingInteractions(data.pendingInteractions);
           }
+          if (Array.isArray(data.contextRuns)) {
+            setContextRunsCount(data.contextRuns.length);
+            setIsSummaryStreaming(
+              data.contextRuns.some((r: any) => r.status === 'running')
+            );
+          }
+          if (Array.isArray(data.contextPaused) && data.contextPaused.length > 0) {
+            const first = data.contextPaused[0];
+            setPausedContextLabel(
+              first.method === 'compact'
+                ? `${first.agentName} paused — Summary Agent compacting context…`
+                : `${first.agentName} paused — Sliding Window pruning 30%…`
+            );
+          } else {
+            setPausedContextLabel(null);
+          }
         } finally {
           setLoadingReplay(false);
           setIsThinkingNetwork(false);
@@ -311,6 +339,34 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         }
         if (evt.payload?.contextWindow !== undefined) {
           setContextWindow(evt.payload.contextWindow);
+        }
+      });
+
+      es.addEventListener('context_management', (e: MessageEvent) => {
+        try {
+          const wrapper = JSON.parse(e.data);
+          const ctxEvt = wrapper.payload || wrapper;
+          const evtType = ctxEvt?.type;
+          if (evtType === 'context_agent_paused') {
+            const p = ctxEvt.payload || {};
+            setPausedContextLabel(
+              p.method === 'compact'
+                ? `${p.agentName || 'Agent'} paused — Summary Agent compacting context…`
+                : `${p.agentName || 'Agent'} paused — Sliding Window pruning 30%…`
+            );
+            setIsSummaryStreaming(true);
+          } else if (evtType === 'context_agent_resumed') {
+            setPausedContextLabel(null);
+            setIsSummaryStreaming(false);
+          } else if (evtType === 'context_run_start') {
+            setContextRunsCount((c) => c + 1);
+            setIsSummaryStreaming(true);
+          } else if (evtType === 'context_run_done' || evtType === 'context_run_error') {
+            setIsSummaryStreaming(false);
+            setPausedContextLabel(null);
+          }
+        } catch {
+          // ignore
         }
       });
 
@@ -723,6 +779,27 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         <div className="topbar-right">
           <button
             type="button"
+            className={`topbar-btn summary-agent-trigger ${
+              isSummaryStreaming ? 'is-streaming' : ''
+            }`}
+            onPointerEnter={preloadSummaryAgentModal}
+            onFocus={preloadSummaryAgentModal}
+            onClick={() => setSummaryModalOpen(true)}
+            title="View Summary Agent runs, live streaming reasoning & pure summary output"
+            aria-haspopup="dialog"
+            aria-expanded={summaryModalOpen}
+          >
+            <Sparkles size={13} />
+            <span>Summary Agent</span>
+            {(contextRunsCount > 0 || isSummaryStreaming) && (
+              <span className="context-trigger-pct">
+                {isSummaryStreaming ? 'LIVE' : contextRunsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             className="topbar-btn context-trigger"
             onClick={() => setContextOpen(true)}
             title="Open context window dashboard"
@@ -915,10 +992,27 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                   />
                 ))}
 
+              {pausedContextLabel && (
+                <div
+                  className="context-paused-inline-banner"
+                  onClick={() => setSummaryModalOpen(true)}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <PauseCircle size={14} className="spin" />
+                  <span>{pausedContextLabel}</span>
+                  <span className="context-paused-inline-cta">View Live Stream →</span>
+                </div>
+              )}
+
               {(isRunning || isThinkingNetwork) && (
                 <div className="thinking-row">
                   <div className="spinner" />
-                  <span>Thinking...</span>
+                  <span>
+                    {pausedContextLabel
+                      ? 'Agent paused — processing context compaction / sliding window...'
+                      : 'Thinking...'}
+                  </span>
                 </div>
               )}
 
@@ -1095,6 +1189,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             toolCallCount={activities.length}
             isRunning={isRunning}
             onClose={() => setContextOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {summaryModalOpen && (
+        <Suspense fallback={null}>
+          <SummaryAgentModal
+            sessionId={sessionId}
+            isOpen={summaryModalOpen}
+            onClose={() => setSummaryModalOpen(false)}
+            onOpenContextSettings={onOpenSettings}
           />
         </Suspense>
       )}

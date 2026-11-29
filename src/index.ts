@@ -177,6 +177,18 @@ import {
   exportProfileArchive,
   ensureProfilesStore,
 } from './profiles/index.js';
+import {
+  contextEvents,
+  getContextSettings,
+  updateContextSettings,
+  getActiveContextState,
+  clearActiveContextState,
+  listContextRunsForSession,
+  listAllRecentContextRuns,
+  getContextRunById,
+  getPausedTargetsForSession,
+  prepareManagedAgentContext,
+} from './context/index.js';
 
 // Initialize .mythgram datadir and stores immediately on startup
 initDataDir();
@@ -247,6 +259,174 @@ app.post('/api/settings', async (c) => {
     setDefaultWorkspace(String(body.defaultWorkspace));
   }
   return c.json({ ok: true });
+});
+
+// ==================== CONTEXT MANAGEMENT (src/context) ====================
+app.get('/api/context/settings', (c) => {
+  return c.json({
+    ok: true,
+    settings: getContextSettings(),
+  });
+});
+
+app.post('/api/context/settings', async (c) => {
+  try {
+    const body = await c.req.json();
+    const settings = updateContextSettings(body || {});
+    return c.json({ ok: true, settings });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to update context settings' },
+      400
+    );
+  }
+});
+
+app.get('/api/context/runs', (c) => {
+  const sessionId = c.req.query('sessionId');
+  const runs = sessionId
+    ? listContextRunsForSession(sessionId)
+    : listAllRecentContextRuns(60);
+  const paused = sessionId ? getPausedTargetsForSession(sessionId) : [];
+  const state = sessionId ? getActiveContextState(sessionId, sessionId) : null;
+  return c.json({
+    ok: true,
+    settings: getContextSettings(),
+    runs,
+    paused,
+    state,
+  });
+});
+
+app.get('/api/context/runs/:runId', (c) => {
+  const run = getContextRunById(c.req.param('runId'));
+  if (!run) return c.json({ ok: false, error: 'Context run not found' }, 404);
+  return c.json({ ok: true, run });
+});
+
+app.post('/api/sessions/:id/context/trigger', async (c) => {
+  const sessionId = c.req.param('id');
+  const session = db.getSession(sessionId);
+  if (!session) return c.json({ ok: false, error: 'Session not found' }, 404);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const method: 'compact' | 'sliding' =
+      body.method === 'sliding'
+        ? 'sliding'
+        : body.method === 'compact'
+        ? 'compact'
+        : getContextSettings().mode === 'sliding'
+        ? 'sliding'
+        : 'compact';
+
+    const creds = getProviderRuntimeCredentials(session.provider_id, session.model_id);
+    const historyRows = db.getSessionMessages(sessionId);
+    const sysPrompt = `You are Mythgram, an autonomous AI agent. Active workspace: ${session.workspace}`;
+
+    const result = await prepareManagedAgentContext({
+      sessionId,
+      targetId: sessionId,
+      scope: 'main',
+      agentName: 'Mythgram Main Agent (Manual Trigger)',
+      providerId: session.provider_id,
+      modelId: session.model_id,
+      contextWindow: creds.contextWindow,
+      systemPrompt: sysPrompt,
+      historyRows,
+      forceMethod: method,
+    });
+
+    db.updateSession(sessionId, { context_tokens: result.totalContextTokens });
+    agentEvents.emit({
+      type: 'context_usage',
+      sessionId,
+      payload: {
+        contextTokens: result.totalContextTokens,
+        contextWindow: creds.contextWindow,
+      },
+      timestamp: Date.now(),
+    });
+
+    return c.json({
+      ok: true,
+      triggered: result.triggered,
+      methodUsed: result.methodUsed,
+      runRecord: result.runRecord || null,
+      totalContextTokens: result.totalContextTokens,
+      state: result.state,
+    });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to trigger context operation' },
+      400
+    );
+  }
+});
+
+app.post('/api/sessions/:id/context/reset', (c) => {
+  const sessionId = c.req.param('id');
+  clearActiveContextState(sessionId);
+  return c.json({
+    ok: true,
+    state: getActiveContextState(sessionId, sessionId),
+  });
+});
+
+app.get('/api/sessions/:id/context/stream', (c) => {
+  const sessionId = c.req.param('id');
+
+  return streamSSE(c, async (stream) => {
+    const runs = listContextRunsForSession(sessionId);
+    const paused = getPausedTargetsForSession(sessionId);
+    const state = getActiveContextState(sessionId, sessionId);
+    const settings = getContextSettings();
+
+    await stream.writeSSE({
+      event: 'context_snapshot',
+      data: JSON.stringify({
+        sessionId,
+        settings,
+        state,
+        runs,
+        paused,
+      }),
+    });
+
+    let closed = false;
+    const unsubscribe = contextEvents.subscribeSession(sessionId, (evt) => {
+      if (closed) return;
+      stream
+        .writeSSE({
+          event: evt.type,
+          data: JSON.stringify(evt),
+        })
+        .catch(() => {
+          closed = true;
+        });
+    });
+
+    stream.onAbort(() => {
+      closed = true;
+      unsubscribe();
+    });
+
+    while (!closed) {
+      await stream.sleep(15000);
+      if (closed) break;
+      try {
+        await stream.writeSSE({
+          event: 'ping',
+          data: JSON.stringify({ t: Date.now() }),
+        });
+      } catch {
+        closed = true;
+        break;
+      }
+    }
+
+    unsubscribe();
+  });
 });
 
 // ==================== PROFILES (isolated workspaces) ====================
@@ -1800,6 +1980,9 @@ app.get('/api/sessions/:id', (c) => {
   const todos = db.getSessionTodos(id);
   const pendingInteractions = getPendingInteractionsForSession(id);
   const creds = getProviderRuntimeCredentials(session.provider_id, session.model_id);
+  const contextRuns = listContextRunsForSession(id);
+  const contextPaused = getPausedTargetsForSession(id);
+  const contextState = getActiveContextState(id, id);
 
   return c.json({
     session: {
@@ -1812,6 +1995,9 @@ app.get('/api/sessions/:id', (c) => {
     subAgentRuns,
     todos,
     pendingInteractions,
+    contextRuns,
+    contextPaused,
+    contextState,
   });
 });
 
@@ -1884,6 +2070,9 @@ app.get('/api/sessions/:id/stream', (c) => {
     const creds = session
       ? getProviderRuntimeCredentials(session.provider_id, session.model_id)
       : { contextWindow: 128000 };
+    const contextRuns = listContextRunsForSession(sessionId);
+    const contextPaused = getPausedTargetsForSession(sessionId);
+    const contextState = getActiveContextState(sessionId, sessionId);
 
     // 1. Replay current state snapshot immediately upon connect / refresh
     await stream.writeSSE({
@@ -1901,6 +2090,9 @@ app.get('/api/sessions/:id/stream', (c) => {
         subAgentRuns,
         todos,
         pendingInteractions,
+        contextRuns,
+        contextPaused,
+        contextState,
       }),
     });
 
