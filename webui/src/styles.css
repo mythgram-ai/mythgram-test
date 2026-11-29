@@ -6561,6 +6561,7 @@ pre {
 
 .summary-runs-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 8px;
   display: flex;
@@ -6687,6 +6688,7 @@ pre {
 
 .summary-inspector-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 16px;
   display: flex;
@@ -6748,6 +6750,7 @@ pre {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .summary-block-card.is-final-summary {
@@ -6820,6 +6823,7 @@ pre {
 
 .summary-reasoning-body {
   padding: 12px;
+  min-height: 0;
   max-height: 210px;
   overflow-y: auto;
   background-color: #090909;
