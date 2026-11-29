@@ -45,6 +45,7 @@ export interface MemoryAgentTiming {
 
 export interface MemoryAgentSettings {
   enabled: boolean;
+  intervalMinutes: number;
 }
 
 interface MemoryMessage {
@@ -82,7 +83,7 @@ interface MemoryAgentModalProps {
   onOpenSettings?: () => void;
 }
 
-const DEFAULT_SETTINGS: MemoryAgentSettings = { enabled: true };
+const DEFAULT_SETTINGS: MemoryAgentSettings = { enabled: true, intervalMinutes: 15 };
 const DEFAULT_TIMING: MemoryAgentTiming = {
   enabled: true,
   intervalMs: 15 * 60 * 1000,
@@ -215,7 +216,11 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
     const onSettings = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (detail?.settings) {
-        setSettings({ enabled: Boolean(detail.settings.enabled) });
+        setSettings({
+          enabled: Boolean(detail.settings.enabled),
+          intervalMinutes:
+            Number(detail.settings.intervalMinutes) || DEFAULT_SETTINGS.intervalMinutes,
+        });
       }
     };
     window.addEventListener(
@@ -280,7 +285,13 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
         if (cancelled) return;
         try {
           const data = JSON.parse(e.data);
-          if (data.settings) setSettings(data.settings);
+          if (data.settings) {
+            setSettings({
+              enabled: Boolean(data.settings.enabled),
+              intervalMinutes:
+                Number(data.settings.intervalMinutes) || DEFAULT_SETTINGS.intervalMinutes,
+            });
+          }
           if (data.timing) setTiming(data.timing);
           if (Array.isArray(data.runs)) {
             setRuns(data.runs);
@@ -514,8 +525,12 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
 
   const remainingMs =
     timing.nextRunAt && timing.nextRunAt > now ? timing.nextRunAt - now : 0;
+  const intervalMinutes = Math.max(
+    1,
+    Math.round((timing.intervalMs || DEFAULT_TIMING.intervalMs) / 60000)
+  );
 
-  let timingText = 'Idle — send a message to start the 15-minute countdown.';
+  let timingText = `Idle — send a message to start the ${intervalMinutes}-minute countdown.`;
   if (!settings.enabled) {
     timingText = 'Memory agent is off.';
   } else if (timing.running) {
@@ -578,8 +593,9 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
                 </span>
               </div>
               <div className="summary-agent-subtitle">
-                Background agent that reads this chat's context after 15 minutes without a new
-                message and curates .mythgram/memory so the main agent evolves automatically.
+                Background agent that reads this chat's context after {intervalMinutes} minutes
+                without a new message and curates .mythgram/memory so the main agent evolves
+                automatically.
               </div>
             </div>
           </div>
@@ -627,7 +643,7 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
         {!settings.enabled && (
           <div className="summary-action-notice">
             Memory agent is disabled. Turn it on in Settings → Memory to let it build memory
-            automatically after 15 minutes without new input.
+            automatically after {intervalMinutes} minutes without new input.
           </div>
         )}
 
@@ -666,8 +682,8 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
                 <div className="summary-empty-runs">
                   <Brain size={22} style={{ opacity: 0.35 }} />
                   <span>
-                    No memory builds yet. Send a message and wait 15 minutes, or press
-                    Build now.
+                    No memory builds yet. Send a message and wait {intervalMinutes} minutes, or
+                    press Build now.
                   </span>
                 </div>
               ) : (
@@ -683,7 +699,7 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
                     <div className="summary-run-item-top">
                       <span className="summary-run-method-tag">
                         <Brain size={11} />
-                        {run.trigger === 'timer' ? 'Auto 15m' : 'Manual'}
+                        {run.trigger === 'timer' ? `Auto ${intervalMinutes}m` : 'Manual'}
                       </span>
                       <span className={`summary-run-status is-${run.status}`}>
                         {statusIcon(run.status)}
@@ -712,9 +728,9 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
                   No Memory Build Selected
                 </div>
                 <p style={{ maxWidth: 480, margin: 0, fontSize: 12.5, color: '#7d7d7d' }}>
-                  After 15 minutes without a new message, the Memory Agent reads this chat's
-                  context (system prompt excluded), updates the memory files, and streams its
-                  reasoning, tool activity, and final report here.
+                  After {intervalMinutes} minutes without a new message, the Memory Agent reads
+                  this chat's context (system prompt excluded), updates the memory files, and
+                  streams its reasoning, tool activity, and final report here.
                 </p>
               </div>
             ) : (
@@ -726,7 +742,9 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
                       {statusIcon(activeRun.status)} {activeRun.status}
                     </span>
                     <span className="summary-metric-sub">
-                      {activeRun.trigger === 'timer' ? 'Automatic 15-minute build' : 'Manual build'}
+                      {activeRun.trigger === 'timer'
+                        ? `Automatic ${intervalMinutes}-minute build`
+                        : 'Manual build'}
                     </span>
                   </div>
                   <div className="summary-metric-box">

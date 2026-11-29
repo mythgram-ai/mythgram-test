@@ -11,8 +11,11 @@ import { ensureMemoryStore, listMemoryEntries } from '../index.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-/** The memory agent wakes up after 15 minutes without a new user message. */
-export const MEMORY_AGENT_INTERVAL_MS = 15 * 60 * 1000;
+/** Default wake-up delay: 15 minutes without a new user message. */
+export const MEMORY_AGENT_DEFAULT_INTERVAL_MINUTES = 15;
+export const MEMORY_AGENT_MIN_INTERVAL_MINUTES = 1;
+export const MEMORY_AGENT_MAX_INTERVAL_MINUTES = 24 * 60;
+export const MEMORY_AGENT_INTERVAL_MS = MEMORY_AGENT_DEFAULT_INTERVAL_MINUTES * 60 * 1000;
 
 const SETTINGS_KEY = 'memory_agent_settings';
 const PENDING_PREFIX = 'memory_agent_pending_';
@@ -37,10 +40,12 @@ const MAX_TOOL_CHARS = 4_000;
 
 export interface MemoryAgentSettings {
   enabled: boolean;
+  intervalMinutes: number;
 }
 
 export const DEFAULT_MEMORY_AGENT_SETTINGS: MemoryAgentSettings = {
   enabled: true,
+  intervalMinutes: MEMORY_AGENT_DEFAULT_INTERVAL_MINUTES,
 };
 
 export interface MemoryAgentTiming {
@@ -124,6 +129,23 @@ function truncate(text: string, max: number): string {
 
 // ==================== SETTINGS ====================
 
+function normalizeIntervalMinutes(value: unknown): number | null {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) return null;
+  if (parsed < MEMORY_AGENT_MIN_INTERVAL_MINUTES || parsed > MEMORY_AGENT_MAX_INTERVAL_MINUTES) {
+    return null;
+  }
+  return parsed;
+}
+
+export function getMemoryAgentSettingsLimits() {
+  return {
+    minMinutes: MEMORY_AGENT_MIN_INTERVAL_MINUTES,
+    maxMinutes: MEMORY_AGENT_MAX_INTERVAL_MINUTES,
+    defaultMinutes: MEMORY_AGENT_DEFAULT_INTERVAL_MINUTES,
+  };
+}
+
 export function getMemoryAgentSettings(): MemoryAgentSettings {
   const raw = db.getSetting(SETTINGS_KEY, '');
   if (!raw) return { ...DEFAULT_MEMORY_AGENT_SETTINGS };
@@ -134,6 +156,9 @@ export function getMemoryAgentSettings(): MemoryAgentSettings {
         typeof parsed?.enabled === 'boolean'
           ? parsed.enabled
           : DEFAULT_MEMORY_AGENT_SETTINGS.enabled,
+      intervalMinutes:
+        normalizeIntervalMinutes(parsed?.intervalMinutes) ??
+        MEMORY_AGENT_DEFAULT_INTERVAL_MINUTES,
     };
   } catch {
     return { ...DEFAULT_MEMORY_AGENT_SETTINGS };
@@ -144,9 +169,21 @@ export function updateMemoryAgentSettings(
   patch: Partial<MemoryAgentSettings> | Record<string, any>
 ): MemoryAgentSettings {
   const current = getMemoryAgentSettings();
+  let intervalMinutes = current.intervalMinutes;
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'intervalMinutes')) {
+    const parsed = normalizeIntervalMinutes(patch.intervalMinutes);
+    if (parsed === null) {
+      throw new Error(
+        `Memory agent interval must be a whole number between ${MEMORY_AGENT_MIN_INTERVAL_MINUTES} and ${MEMORY_AGENT_MAX_INTERVAL_MINUTES} minutes.`
+      );
+    }
+    intervalMinutes = parsed;
+  }
+
   const next: MemoryAgentSettings = {
     enabled:
       typeof patch?.enabled === 'boolean' ? patch.enabled : current.enabled,
+    intervalMinutes,
   };
   db.setSetting(SETTINGS_KEY, JSON.stringify(next));
 
@@ -159,6 +196,7 @@ export function updateMemoryAgentSettings(
       emitTiming(session.id);
     }
   } else {
+    // Re-arms every pending countdown with the new interval.
     startMemoryAgentScheduler();
   }
   return next;
@@ -180,11 +218,12 @@ export function getMemoryAgentTiming(sessionId: string): MemoryAgentTiming {
   const lastInputAt = Number.isFinite(lastInputRaw) && lastInputRaw > 0 ? lastInputRaw : null;
   const pending = db.getSetting(pendingKey(sessionId), '0') === '1';
   const settings = getMemoryAgentSettings();
+  const intervalMs = settings.intervalMinutes * 60 * 1000;
   return {
     enabled: settings.enabled,
-    intervalMs: MEMORY_AGENT_INTERVAL_MS,
+    intervalMs,
     lastInputAt,
-    nextRunAt: pending && lastInputAt ? lastInputAt + MEMORY_AGENT_INTERVAL_MS : null,
+    nextRunAt: pending && lastInputAt ? lastInputAt + intervalMs : null,
     pending,
     running: runningSessions.has(sessionId),
   };
@@ -223,15 +262,16 @@ function armTimer(sessionId: string, delayMs: number) {
 }
 
 /**
- * Records a new user message in the session. Every user input resets the 15-minute
+ * Records a new user message in the session. Every user input resets the configured
  * countdown. When the countdown is already running this replaces the pending timer.
  */
 export function noteUserInput(sessionId: string): void {
   if (!sessionId) return;
   db.setSetting(lastInputKey(sessionId), String(Date.now()));
   db.setSetting(pendingKey(sessionId), '1');
-  if (getMemoryAgentSettings().enabled) {
-    armTimer(sessionId, MEMORY_AGENT_INTERVAL_MS);
+  const settings = getMemoryAgentSettings();
+  if (settings.enabled) {
+    armTimer(sessionId, settings.intervalMinutes * 60 * 1000);
   }
   emitTiming(sessionId);
 }
@@ -271,21 +311,25 @@ async function handleTimer(sessionId: string) {
 /** Re-arms persisted countdowns on startup so a build survives an app restart. */
 export function startMemoryAgentScheduler(): void {
   clearAllTimers();
-  if (!getMemoryAgentSettings().enabled) return;
+  const settings = getMemoryAgentSettings();
+  if (!settings.enabled) return;
 
+  const intervalMs = settings.intervalMinutes * 60 * 1000;
   const now = Date.now();
   for (const session of db.listSessions()) {
     if (db.getSetting(pendingKey(session.id), '0') !== '1') continue;
     const lastInputAt = Number(db.getSetting(lastInputKey(session.id), '0'));
     if (!Number.isFinite(lastInputAt) || lastInputAt <= 0) continue;
 
-    const remaining = lastInputAt + MEMORY_AGENT_INTERVAL_MS - now;
+    const remaining = lastInputAt + intervalMs - now;
     if (remaining <= 0) {
+      emitTiming(session.id);
       setImmediate(() => {
         void handleTimer(session.id);
       });
     } else {
       armTimer(session.id, remaining);
+      emitTiming(session.id);
     }
   }
 }

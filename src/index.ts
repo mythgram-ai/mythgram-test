@@ -86,6 +86,7 @@ import {
 import {
   memoryAgentEvents,
   getMemoryAgentSettings,
+  getMemoryAgentSettingsLimits,
   updateMemoryAgentSettings,
   getMemoryAgentSessionView,
   getMemoryAgentRunDetail,
@@ -224,7 +225,7 @@ void startCronEngine().catch((err) => {
 });
 
 // A restart cannot resume an in-flight LLM stream: mark stale runs aborted, then re-arm
-// any persisted 15-minute memory-agent countdowns.
+// any persisted memory-agent countdowns.
 recoverInterruptedMemoryAgentRuns();
 startMemoryAgentScheduler();
 
@@ -1710,14 +1711,18 @@ app.post('/api/memory/restore', async (c) => {
 
 // ==================== MEMORY AGENT (background self-evolution) ====================
 app.get('/api/memory-agent/settings', (c) => {
-  return c.json({ ok: true, settings: getMemoryAgentSettings() });
+  return c.json({
+    ok: true,
+    settings: getMemoryAgentSettings(),
+    limits: getMemoryAgentSettingsLimits(),
+  });
 });
 
 app.post('/api/memory-agent/settings', async (c) => {
   try {
     const body = await c.req.json();
     const settings = updateMemoryAgentSettings(body || {});
-    return c.json({ ok: true, settings });
+    return c.json({ ok: true, settings, limits: getMemoryAgentSettingsLimits() });
   } catch (err: any) {
     return c.json(
       { ok: false, error: err?.message || 'Failed to update memory agent settings' },

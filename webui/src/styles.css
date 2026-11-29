@@ -2486,6 +2486,55 @@ pre {
   line-height: 1.35;
 }
 
+.memory-interval-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  margin-top: 10px;
+  border-radius: 8px;
+  background: #0a0a0a;
+  border: 1px solid #262626;
+  flex-wrap: wrap;
+}
+
+.memory-interval-info {
+  min-width: 220px;
+  flex: 1;
+}
+
+.memory-interval-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory-interval-input {
+  width: 84px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid #2f2f2f;
+  background: #111111;
+  color: #ededed;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.memory-interval-input:focus {
+  border-color: #4b5563;
+}
+
+.memory-interval-unit {
+  font-size: 11.5px;
+  color: #8a8a8a;
+}
+
+.memory-interval-control .btn-secondary {
+  padding: 6px 10px;
+  font-size: 11.5px;
+}
+
 .mcp-switch {
   position: relative;
   width: 36px;

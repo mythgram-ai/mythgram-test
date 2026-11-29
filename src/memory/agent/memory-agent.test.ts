@@ -4,8 +4,10 @@ import {
   buildMemoryTranscript,
   computeMemoryAgentRemainingMs,
   getMemoryAgentSettings,
+  getMemoryAgentSettingsLimits,
   getMemoryAgentTiming,
   noteUserInput,
+  updateMemoryAgentSettings,
   MEMORY_AGENT_INTERVAL_MS,
 } from './index.js';
 
@@ -22,6 +24,16 @@ export async function testMemoryAgentSystem() {
     computeMemoryAgentRemainingMs(now, now + MEMORY_AGENT_INTERVAL_MS + 5000),
     0
   );
+  assert.equal(
+    computeMemoryAgentRemainingMs(now, now, 7 * 60 * 1000),
+    7 * 60 * 1000,
+    'custom intervals must be honored'
+  );
+
+  const limits = getMemoryAgentSettingsLimits();
+  assert.equal(limits.minMinutes, 1);
+  assert.equal(limits.maxMinutes, 1440);
+  assert.equal(limits.defaultMinutes, 15);
 
   // The transcript must contain the main agent context but never the system prompt.
   const rows: MessageRow[] = [
@@ -68,24 +80,56 @@ export async function testMemoryAgentSystem() {
     'system prompt must be filtered out of the memory transcript'
   );
 
-  // Disable the agent for the timing assertions so no real 15-minute timer is armed.
+  // Disable the agent for the timing assertions so no real timer is armed.
   const rawSettings = db.getSetting('memory_agent_settings', '');
-  db.setSetting('memory_agent_settings', JSON.stringify({ enabled: false }));
+  db.setSetting(
+    'memory_agent_settings',
+    JSON.stringify({ enabled: false, intervalMinutes: 7 })
+  );
   try {
-    assert.equal(getMemoryAgentSettings().enabled, false);
+    const loaded = getMemoryAgentSettings();
+    assert.equal(loaded.enabled, false);
+    assert.equal(loaded.intervalMinutes, 7);
 
     const sessionId = `mem_agent_test_${Date.now()}`;
     noteUserInput(sessionId);
     const timing = getMemoryAgentTiming(sessionId);
     assert.equal(timing.enabled, false);
     assert.equal(timing.pending, true);
+    assert.equal(timing.intervalMs, 7 * 60 * 1000);
     assert.ok(timing.lastInputAt && timing.lastInputAt > 0);
     assert.equal(
       timing.nextRunAt,
-      timing.lastInputAt! + MEMORY_AGENT_INTERVAL_MS,
-      'next run must be exactly one interval after the latest user input'
+      timing.lastInputAt! + 7 * 60 * 1000,
+      'next run must be exactly one configured interval after the latest user input'
     );
     assert.equal(timing.running, false);
+
+    // Invalid intervals are rejected without changing persisted settings.
+    const beforeInvalid = getMemoryAgentSettings();
+    assert.throws(
+      () => updateMemoryAgentSettings({ intervalMinutes: 0 }),
+      /between 1 and 1440/
+    );
+    assert.throws(
+      () => updateMemoryAgentSettings({ intervalMinutes: 1441 }),
+      /between 1 and 1440/
+    );
+    assert.throws(
+      () => updateMemoryAgentSettings({ intervalMinutes: 'abc' }),
+      /between 1 and 1440/
+    );
+    assert.throws(
+      () => updateMemoryAgentSettings({ intervalMinutes: 7.5 }),
+      /between 1 and 1440/
+    );
+    assert.deepEqual(getMemoryAgentSettings(), beforeInvalid);
+
+    // Valid updates persist and immediately affect timing calculations.
+    const updated = updateMemoryAgentSettings({ enabled: false, intervalMinutes: 9 });
+    assert.equal(updated.intervalMinutes, 9);
+    assert.equal(getMemoryAgentSettings().intervalMinutes, 9);
+    assert.equal(getMemoryAgentTiming(sessionId).intervalMs, 9 * 60 * 1000);
 
     db.setSetting(`memory_agent_pending_${sessionId}`, '0');
     db.setSetting(`memory_agent_last_input_${sessionId}`, '0');
