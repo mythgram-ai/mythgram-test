@@ -14,6 +14,7 @@ import {
   Zap,
   Settings,
   Square,
+  TimerOff,
 } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
@@ -582,6 +583,29 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
     }
   };
 
+  const handleStopTiming = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/sessions/${encodeURIComponent(sessionId)}/memory-agent/stop-timing`,
+        { method: 'POST' }
+      );
+      const data = await res.json();
+      if (!data.ok) {
+        setNotice(data.error || 'Could not stop the memory timer.');
+        setTimeout(() => setNotice(null), 5000);
+      } else if (data.timing) {
+        setTiming(data.timing);
+      }
+    } catch (err: any) {
+      setNotice(err?.message || 'Could not stop the memory timer.');
+      setTimeout(() => setNotice(null), 5000);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   const filesUpdated = activeRun ? parseFilesUpdated(activeRun.files_updated) : [];
@@ -610,6 +634,18 @@ export const MemoryAgentModal: React.FC<MemoryAgentModalProps> = ({
           </div>
 
           <div className="summary-agent-head-actions">
+            {settings.enabled && timing.pending && (
+              <button
+                type="button"
+                className="btn-secondary inline-center"
+                disabled={busy}
+                onClick={() => void handleStopTiming()}
+                title="Cancel the pending automatic memory build"
+              >
+                <TimerOff size={12} />
+                Stop timer
+              </button>
+            )}
             {isLive ? (
               <button
                 type="button"

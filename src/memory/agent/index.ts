@@ -279,6 +279,18 @@ export function noteUserInput(sessionId: string): void {
   emitTiming(sessionId);
 }
 
+/**
+ * Cancels the pending countdown without touching an in-flight build. The countdown
+ * stays stopped until the user sends another message in the session.
+ */
+export function stopMemoryAgentTiming(sessionId: string): MemoryAgentTiming {
+  clearTimer(sessionId);
+  db.setSetting(pendingKey(sessionId), '0');
+  db.setSetting(lastInputKey(sessionId), '0');
+  emitTiming(sessionId);
+  return getMemoryAgentTiming(sessionId);
+}
+
 async function handleTimer(sessionId: string) {
   const settings = getMemoryAgentSettings();
   if (!settings.enabled) {

@@ -7,6 +7,7 @@ import {
   getMemoryAgentSettingsLimits,
   getMemoryAgentTiming,
   noteUserInput,
+  stopMemoryAgentTiming,
   updateMemoryAgentSettings,
   MEMORY_AGENT_INTERVAL_MS,
 } from './index.js';
@@ -104,6 +105,21 @@ export async function testMemoryAgentSystem() {
       'next run must be exactly one configured interval after the latest user input'
     );
     assert.equal(timing.running, false);
+
+    // Stopping the timer cancels the countdown and leaves the session idle until new input.
+    const stopped = stopMemoryAgentTiming(sessionId);
+    assert.equal(stopped.pending, false);
+    assert.equal(stopped.lastInputAt, null);
+    assert.equal(stopped.nextRunAt, null);
+    assert.equal(getMemoryAgentTiming(sessionId).pending, false);
+
+    // A new user message restarts the countdown after it was stopped.
+    noteUserInput(sessionId);
+    const restarted = getMemoryAgentTiming(sessionId);
+    assert.equal(restarted.pending, true);
+    assert.ok(restarted.lastInputAt && restarted.lastInputAt > 0);
+    assert.equal(restarted.nextRunAt, restarted.lastInputAt! + 7 * 60 * 1000);
+    stopMemoryAgentTiming(sessionId);
 
     // Invalid intervals are rejected without changing persisted settings.
     const beforeInvalid = getMemoryAgentSettings();

@@ -2,20 +2,19 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 START_DIR="${MYTHGRAM_START_DIR:-$(pwd)}"
+BACKEND_PORT="${MYTHGRAM_BACKEND_PORT:-${WORKER_2:-1000}}"
+FRONTEND_PORT="${MYTHGRAM_FRONTEND_PORT:-${WORKER_1:-2000}}"
 
-echo "[Mythgram] Stopping services on ports 1000 and 2000..."
+echo "[Mythgram] Stopping services on ports $BACKEND_PORT and $FRONTEND_PORT..."
 
-if [ -f "$START_DIR/.mythgram/backend.pid" ]; then
-  kill -9 "$(cat "$START_DIR/.mythgram/backend.pid")" 2>/dev/null || true
-  rm -f "$START_DIR/.mythgram/backend.pid"
-fi
+for name in backend frontend; do
+  pidfile="$START_DIR/.mythgram/$name.pid"
+  if [ -f "$pidfile" ]; then
+    pid="$(cat "$pidfile")"
+    kill -9 -- "-$pid" 2>/dev/null || true
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$pidfile"
+  fi
+done
 
-if [ -f "$START_DIR/.mythgram/frontend.pid" ]; then
-  kill -9 "$(cat "$START_DIR/.mythgram/frontend.pid")" 2>/dev/null || true
-  rm -f "$START_DIR/.mythgram/frontend.pid"
-fi
-
-fuser -k 1000/tcp 2>/dev/null || true
-fuser -k 2000/tcp 2>/dev/null || true
-
-echo "[Mythgram] Stopped both backend (1000) and frontend (2000)."
+echo "[Mythgram] Stopped both backend ($BACKEND_PORT) and frontend ($FRONTEND_PORT)."

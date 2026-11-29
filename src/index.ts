@@ -91,6 +91,7 @@ import {
   getMemoryAgentSessionView,
   getMemoryAgentRunDetail,
   getMemoryAgentTiming,
+  stopMemoryAgentTiming,
   runMemoryAgentForSession,
   startMemoryAgentScheduler,
   resetMemoryAgentScheduler,
@@ -1758,6 +1759,12 @@ app.post('/api/sessions/:id/memory-agent/run', (c) => {
     });
   });
   return c.json({ ok: true, started: true, timing: getMemoryAgentTiming(id) });
+});
+
+app.post('/api/sessions/:id/memory-agent/stop-timing', (c) => {
+  const id = c.req.param('id');
+  if (!db.getSession(id)) return c.json({ error: 'Session not found' }, 404);
+  return c.json({ ok: true, timing: stopMemoryAgentTiming(id) });
 });
 
 app.post('/api/sessions/:id/memory-agent/abort', (c) => {

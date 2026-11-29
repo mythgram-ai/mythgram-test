@@ -29,9 +29,9 @@ A background agent that makes the main agent **self-evolve** by turning finished
 - **Same model as the main agent**: it reuses the session's provider, model, API key, headers, and reasoning effort. Its toolset is restricted to memory-directory file tools plus `memory_search`, and every file path is validated against `.mythgram/memory`.
 - **Persistent + live**: runs, messages, reasoning, and tool activities are stored in the `memory_agent_runs` / `messages` / `tool_activities` SQLite tables through the same 2-second RAM buffer as sub-agents, so a browser refresh never loses the live stream.
 - **Survives restarts**: pending countdowns are re-armed on startup (an overdue countdown runs immediately); runs interrupted by a restart are marked `aborted` instead of hanging in `running`.
-- **Dashboard**: the top-bar **Memory** button on the Chat page opens a comprehensive dashboard (`webui/src/components/MemoryAgentModal.tsx`) with the live countdown, run history, streaming reasoning, final report, and tool activity. The countdown is only shown in this popup.
+- **Dashboard**: the top-bar **Memory** button on the Chat page opens a comprehensive dashboard (`webui/src/components/MemoryAgentModal.tsx`) with the live countdown, run history, streaming reasoning, final report, and tool activity. The countdown is only shown in this popup. **Stop timer** cancels a pending countdown without aborting a running build; the countdown starts again only after the next user message.
 - **Settings → Memory**: lazy/on-demand loaded controls (`webui/src/components/settings/MemorySettings.tsx`) to turn the Memory Agent on or off and set the countdown length (1–1440 minutes). Changing the interval re-arms pending countdowns. Disabling it aborts active builds and clears pending countdowns.
-- **API**: `GET/POST /api/memory-agent/settings`, `GET /api/sessions/:id/memory-agent`, `POST /api/sessions/:id/memory-agent/run`, `POST /api/sessions/:id/memory-agent/abort`, `GET /api/memory-agent/runs/:runId`, and `GET /api/sessions/:id/memory-agent/stream` (SSE).
+- **API**: `GET/POST /api/memory-agent/settings`, `GET /api/sessions/:id/memory-agent`, `POST /api/sessions/:id/memory-agent/run`, `POST /api/sessions/:id/memory-agent/stop-timing`, `POST /api/sessions/:id/memory-agent/abort`, `GET /api/memory-agent/runs/:runId`, and `GET /api/sessions/:id/memory-agent/stream` (SSE).
 
 ## Completed Features & Systems
 1. **35 Native Function-Calling Tools (Zod Schemas)**:
@@ -116,7 +116,8 @@ A background agent that makes the main agent **self-evolve** by turning finished
 
 ## Starting & Stopping
 ```bash
-# Start both backend (port 1000) and frontend (port 2000)
+# Start both backend (port 1000) and frontend (port 2000).
+# Hosted runtimes that expose WORKER_1/WORKER_2 use those ports instead.
 ./start.sh
 
 # Stop both services
@@ -311,6 +312,8 @@ All settings are environment variables, so they work with systemd, launchd, cron
 | `MYTHGRAM_PROJECT_ROOT` / `MYTHGRAM_START_DIR` | auto-detected | Project root. |
 | `PORT` / `MYTHGRAM_DEAMON_BACKEND_PORT` | `1000` | Backend port. |
 | `MYTHGRAM_DEAMON_FRONTEND_PORT` | `2000` | WebUI port. |
+| `MYTHGRAM_BACKEND_PORT` | `WORKER_2` or `1000` | Port used by `start.sh`/`stop.sh` for the backend. |
+| `MYTHGRAM_FRONTEND_PORT` | `WORKER_1` or `2000` | Port used by `start.sh`/`stop.sh` for the WebUI. |
 | `MYTHGRAM_DEAMON_FRONTEND` | `1` | Set to `0` to supervise only the backend. |
 | `MYTHGRAM_DEAMON_WATCHDOG` | `0` | Set to `1` to run the outer watchdog. |
 | `MYTHGRAM_DEAMON_HEALTH_INTERVAL_MS` | `15000` | Health-check interval. |
