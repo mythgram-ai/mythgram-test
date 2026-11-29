@@ -12,6 +12,7 @@ import {
   Plug,
   Globe,
   Layers,
+  Brain,
 } from 'lucide-react';
 
 export interface ModelMetadata {
@@ -60,6 +61,12 @@ const ContextSettings = lazy(() =>
 const preloadContextSettings = () => {
   void import('./settings/ContextSettings');
 };
+const MemorySettings = lazy(() =>
+  import('./settings/MemorySettings').then((m) => ({ default: m.MemorySettings }))
+);
+const preloadMemorySettings = () => {
+  void import('./settings/MemorySettings');
+};
 
 const PRESET_EFFORTS = ['default', 'low', 'medium', 'high', 'max'];
 
@@ -81,7 +88,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [activeSection, setActiveSection] = useState<
-    'models' | 'connectors' | 'websearch' | 'context'
+    'models' | 'connectors' | 'websearch' | 'context' | 'memory'
   >('models');
   const [connectorSettings, setConnectorSettings] = useState<{
     configured: boolean;
@@ -376,6 +383,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Layers size={14} />
             <span>Context</span>
           </button>
+          <button
+            type="button"
+            className={`nav-link ${activeSection === 'memory' ? 'is-active' : ''}`}
+            onPointerEnter={preloadMemorySettings}
+            onFocus={preloadMemorySettings}
+            onClick={() => setActiveSection('memory')}
+          >
+            <Brain size={14} />
+            <span>Memory</span>
+          </button>
         </div>
 
         {/* Settings Main Panel */}
@@ -389,6 +406,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'Web Search & Scraping'
                   : activeSection === 'context'
                   ? 'Context Management'
+                  : activeSection === 'memory'
+                  ? 'Memory Agent'
                   : 'LLM Models & Providers'}
               </span>
               <span className="topbar-badge">
@@ -400,6 +419,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'DuckDuckGo, Tavily, Exa, SerpAPI'
                   : activeSection === 'context'
                   ? 'Compaction & Sliding Window'
+                  : activeSection === 'memory'
+                  ? 'Automatic self-evolution'
                   : `Active: ${activeProvider} / ${activeModel}`}
               </span>
             </div>
@@ -550,6 +571,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
               >
                 <ContextSettings />
+              </Suspense>
+            ) : activeSection === 'memory' ? (
+              <Suspense
+                fallback={
+                  <div className="settings-pane-loading">
+                    <div className="spinner" />
+                    <span>Loading memory agent settings on demand…</span>
+                  </div>
+                }
+              >
+                <MemorySettings />
               </Suspense>
             ) : (
               <div className="settings-models-pane">

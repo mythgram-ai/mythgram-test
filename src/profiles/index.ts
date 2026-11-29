@@ -444,7 +444,10 @@ export async function duplicateProfile(id: string): Promise<ProfileView> {
 }
 
 function hasRunningSessions(): boolean {
-  return db.listSessions().some((session) => session.status === 'running');
+  return (
+    db.listSessions().some((session) => session.status === 'running') ||
+    db.listMemoryAgentRuns(undefined, 1000).some((run) => run.status === 'running')
+  );
 }
 
 export async function activateProfile(id: string): Promise<ProfileView> {

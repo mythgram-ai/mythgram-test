@@ -54,6 +54,23 @@ export interface SubAgentRunRow {
   updated_at: number;
 }
 
+export interface MemoryAgentRunRow {
+  id: string;
+  session_id: string;
+  status: 'running' | 'completed' | 'aborted' | 'error';
+  trigger: 'timer' | 'manual';
+  context_message_count: number;
+  /** JSON array of memory filenames the run wrote. */
+  files_updated: string;
+  reasoning: string;
+  final_output: string;
+  error?: string | null;
+  started_at: number;
+  completed_at?: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface SlideProjectRow {
   id: string;
   name: string;
@@ -234,6 +251,24 @@ class MythgramDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_sub_agent_runs_parent ON sub_agent_runs(parent_session_id, created_at);
 
+      CREATE TABLE IF NOT EXISTS memory_agent_runs (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        trigger TEXT NOT NULL DEFAULT 'timer',
+        context_message_count INTEGER NOT NULL DEFAULT 0,
+        files_updated TEXT NOT NULL DEFAULT '[]',
+        reasoning TEXT NOT NULL DEFAULT '',
+        final_output TEXT NOT NULL DEFAULT '',
+        error TEXT,
+        started_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memory_agent_runs_session ON memory_agent_runs(session_id, created_at);
+
       CREATE TABLE IF NOT EXISTS slide_projects (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -319,7 +354,12 @@ class MythgramDatabase {
       }
     }
 
-    if (dirtyEntries.length === 0) return;
+    if (dirtyEntries.length === 0) {
+      // Still release persisted buffers whose stream just ended (e.g. a memory-agent
+      // or sub-agent run finished with no further deltas).
+      this.cleanupPersistedRamBuffers();
+      return;
+    }
 
     try {
       this.db.exec('BEGIN IMMEDIATE TRANSACTION');
@@ -354,22 +394,7 @@ class MythgramDatabase {
       }
 
       this.db.exec('COMMIT');
-
-      // Clear non-dirty, persisted RAM buffers for sessions/sub-agents that are not actively streaming
-      for (const [msgId, buf] of this.ramMessages.entries()) {
-        if (!buf.dirty && buf.persistedInDb) {
-          const isActivelyStreaming = this.activeSessionIds.has(buf.sessionId);
-          if (!isActivelyStreaming) {
-            const session = this.getSession(buf.sessionId);
-            const subRun = !session ? this.getSubAgentRun(buf.sessionId) : null;
-            const running =
-              session?.status === 'running' || subRun?.status === 'running';
-            if (!running) {
-              this.ramMessages.delete(msgId);
-            }
-          }
-        }
-      }
+      this.cleanupPersistedRamBuffers();
     } catch (err) {
       try {
         this.db.exec('ROLLBACK');
@@ -377,6 +402,29 @@ class MythgramDatabase {
         // ignore rollback error
       }
       console.error('[DB] Error flushing RAM buffer to SQLite:', err);
+    }
+  }
+
+  /**
+   * Clears non-dirty, already-persisted RAM buffers for streams that are no longer active
+   * and whose session/sub-agent/memory-agent run is not running. This is what guarantees the
+   * "write after 2 seconds, then clear RAM" contract even when a stream ends with no deltas.
+   */
+  private cleanupPersistedRamBuffers() {
+    for (const [msgId, buf] of this.ramMessages.entries()) {
+      if (buf.dirty || !buf.persistedInDb) continue;
+      if (this.activeSessionIds.has(buf.sessionId)) continue;
+
+      const session = this.getSession(buf.sessionId);
+      const subRun = !session ? this.getSubAgentRun(buf.sessionId) : null;
+      const memoryRun = !session && !subRun ? this.getMemoryAgentRun(buf.sessionId) : null;
+      const running =
+        session?.status === 'running' ||
+        subRun?.status === 'running' ||
+        memoryRun?.status === 'running';
+      if (!running) {
+        this.ramMessages.delete(msgId);
+      }
     }
   }
 
@@ -464,7 +512,7 @@ class MythgramDatabase {
    */
   public getSessionMessages(sessionId: string): MessageRow[] {
     const stmt = this.db.prepare(
-      `SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC`
+      `SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC`
     );
     const dbRows = stmt.all(sessionId) as unknown as MessageRow[];
     const mergedMap = new Map<string, MessageRow>();
@@ -591,6 +639,18 @@ class MythgramDatabase {
     this.db.prepare(`DELETE FROM tool_activities WHERE session_id = ?`).run(id);
     this.db.prepare(`DELETE FROM session_todos WHERE session_id = ?`).run(id);
     this.db.prepare(`DELETE FROM sub_agent_runs WHERE parent_session_id = ?`).run(id);
+
+    // Memory-agent runs live in their own stream id, so cascade their messages too.
+    for (const run of this.listMemoryAgentRuns(id, 1000)) {
+      for (const [msgId, buf] of this.ramMessages.entries()) {
+        if (buf.sessionId === run.id) this.ramMessages.delete(msgId);
+      }
+      this.sessionRamMessages.delete(run.id);
+      this.db.prepare(`DELETE FROM messages WHERE session_id = ?`).run(run.id);
+      this.db.prepare(`DELETE FROM tool_activities WHERE session_id = ?`).run(run.id);
+    }
+    this.db.prepare(`DELETE FROM memory_agent_runs WHERE session_id = ?`).run(id);
+
     this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(id);
   }
 
@@ -632,6 +692,60 @@ class MythgramDatabase {
       `SELECT * FROM sub_agent_runs WHERE parent_session_id = ? ORDER BY created_at ASC`
     );
     return stmt.all(parentSessionId) as unknown as SubAgentRunRow[];
+  }
+
+  // ==================== MEMORY AGENT RUN METHODS ====================
+
+  public upsertMemoryAgentRun(run: MemoryAgentRunRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO memory_agent_runs (
+        id, session_id, status, trigger, context_message_count, files_updated,
+        reasoning, final_output, error, started_at, completed_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        context_message_count = excluded.context_message_count,
+        files_updated = excluded.files_updated,
+        reasoning = excluded.reasoning,
+        final_output = excluded.final_output,
+        error = excluded.error,
+        completed_at = excluded.completed_at,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      run.id,
+      run.session_id,
+      run.status,
+      run.trigger,
+      run.context_message_count,
+      run.files_updated,
+      run.reasoning,
+      run.final_output,
+      run.error ?? null,
+      run.started_at,
+      run.completed_at ?? null,
+      run.created_at,
+      run.updated_at
+    );
+  }
+
+  public getMemoryAgentRun(runId: string): MemoryAgentRunRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM memory_agent_runs WHERE id = ?`);
+    const row = stmt.get(runId) as unknown as MemoryAgentRunRow | undefined;
+    return row || null;
+  }
+
+  public listMemoryAgentRuns(sessionId?: string, limit: number = 50): MemoryAgentRunRow[] {
+    if (sessionId) {
+      const stmt = this.db.prepare(
+        `SELECT * FROM memory_agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT ?`
+      );
+      return stmt.all(sessionId, limit) as unknown as MemoryAgentRunRow[];
+    }
+    const stmt = this.db.prepare(
+      `SELECT * FROM memory_agent_runs ORDER BY created_at DESC LIMIT ?`
+    );
+    return stmt.all(limit) as unknown as MemoryAgentRunRow[];
   }
 
   // ==================== TODOS METHODS ====================

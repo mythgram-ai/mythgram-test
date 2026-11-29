@@ -23,6 +23,7 @@ import {
   ListTodo,
   Sparkles,
   PauseCircle,
+  Brain,
 } from 'lucide-react';
 import { PromptBox } from '../components/PromptBox';
 import type { UploadedAttachment } from '../components/PromptBox';
@@ -63,6 +64,12 @@ const SummaryAgentModal = lazy(() =>
 );
 const preloadSummaryAgentModal = () => {
   void import('../components/SummaryAgentModal');
+};
+const MemoryAgentModal = lazy(() =>
+  import('../components/MemoryAgentModal').then((m) => ({ default: m.MemoryAgentModal }))
+);
+const preloadMemoryAgentModal = () => {
+  void import('../components/MemoryAgentModal');
 };
 
 interface MessageItem {
@@ -222,6 +229,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const [sessionProvider, setSessionProvider] = useState('');
   const [contextOpen, setContextOpen] = useState(false);
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
+  const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [memoryAgentEnabled, setMemoryAgentEnabled] = useState(true);
+  const [memoryAgentRunning, setMemoryAgentRunning] = useState(false);
   const [contextRunsCount, setContextRunsCount] = useState(0);
   const [isSummaryStreaming, setIsSummaryStreaming] = useState(false);
   const [pausedContextLabel, setPausedContextLabel] = useState<string | null>(null);
@@ -252,6 +262,24 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    const onMemorySettings = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail?.settings) {
+        setMemoryAgentEnabled(Boolean(detail.settings.enabled));
+      }
+    };
+    window.addEventListener(
+      'mythgram:memory-agent-settings-updated',
+      onMemorySettings as EventListener
+    );
+    return () =>
+      window.removeEventListener(
+        'mythgram:memory-agent-settings-updated',
+        onMemorySettings as EventListener
+      );
   }, []);
 
   // Connect to SSE stream with automatic reconnection & seamless refresh replay
@@ -316,6 +344,12 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           } else {
             setPausedContextLabel(null);
           }
+          if (data.memoryAgent) {
+            setMemoryAgentEnabled(Boolean(data.memoryAgent.settings?.enabled));
+            setMemoryAgentRunning(
+              Boolean(data.memoryAgent.running || data.memoryAgent.timing?.running)
+            );
+          }
         } finally {
           setLoadingReplay(false);
           setIsThinkingNetwork(false);
@@ -365,6 +399,16 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             setIsSummaryStreaming(false);
             setPausedContextLabel(null);
           }
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('memory_agent_status', (e: MessageEvent) => {
+        try {
+          const evt = JSON.parse(e.data);
+          const status = evt?.payload?.status;
+          setMemoryAgentRunning(status === 'running');
         } catch {
           // ignore
         }
@@ -777,6 +821,27 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </div>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className={`topbar-btn summary-agent-trigger memory-agent-trigger ${
+              memoryAgentRunning ? 'is-streaming' : ''
+            }`}
+            onPointerEnter={preloadMemoryAgentModal}
+            onFocus={preloadMemoryAgentModal}
+            onClick={() => setMemoryModalOpen(true)}
+            title="Open the Memory Agent dashboard and live memory-build stream"
+            aria-haspopup="dialog"
+            aria-expanded={memoryModalOpen}
+          >
+            <Brain size={13} />
+            <span>Memory</span>
+            {memoryAgentRunning ? (
+              <span className="context-trigger-pct">LIVE</span>
+            ) : !memoryAgentEnabled ? (
+              <span className="context-trigger-pct">OFF</span>
+            ) : null}
+          </button>
+
           <button
             type="button"
             className={`topbar-btn summary-agent-trigger ${
@@ -1200,6 +1265,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             isOpen={summaryModalOpen}
             onClose={() => setSummaryModalOpen(false)}
             onOpenContextSettings={onOpenSettings}
+          />
+        </Suspense>
+      )}
+
+      {memoryModalOpen && (
+        <Suspense fallback={null}>
+          <MemoryAgentModal
+            sessionId={sessionId}
+            isOpen={memoryModalOpen}
+            onClose={() => setMemoryModalOpen(false)}
+            onOpenSettings={onOpenSettings}
           />
         </Suspense>
       )}

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { db, SessionRow } from '../db/index.js';
 import { getDataDir } from '../datadir/index.js';
 import { runAgentLoop, abortSessionRun, isSessionRunning } from '../agents/agent.js';
+import { noteUserInput } from '../memory/agent/index.js';
 
 const ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
@@ -132,6 +133,9 @@ export async function appendUserPromptToSession(
     createdAt: Date.now(),
   });
   db.flushRamToSqlite();
+
+  // Every user input (re)starts the 15-minute memory-agent countdown for this chat.
+  noteUserInput(session.id);
 
   return {
     session: db.getSession(session.id) || session,

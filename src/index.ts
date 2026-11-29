@@ -84,6 +84,20 @@ import {
   ensureMemoryStore,
 } from './memory/index.js';
 import {
+  memoryAgentEvents,
+  getMemoryAgentSettings,
+  updateMemoryAgentSettings,
+  getMemoryAgentSessionView,
+  getMemoryAgentRunDetail,
+  getMemoryAgentTiming,
+  runMemoryAgentForSession,
+  startMemoryAgentScheduler,
+  resetMemoryAgentScheduler,
+  abortMemoryAgentRun,
+  stopMemoryAgentForSession,
+  recoverInterruptedMemoryAgentRuns,
+} from './memory/agent/index.js';
+import {
   listKnowledgeEntries,
   getKnowledgeEntry,
   createKnowledgeFromText,
@@ -208,6 +222,11 @@ void refreshConnectorToolCache();
 void startCronEngine().catch((err) => {
   console.error('[Cron] Failed to start automation engine:', err);
 });
+
+// A restart cannot resume an in-flight LLM stream: mark stale runs aborted, then re-arm
+// any persisted 15-minute memory-agent countdowns.
+recoverInterruptedMemoryAgentRuns();
+startMemoryAgentScheduler();
 
 const app = new Hono();
 app.use('*', cors());
@@ -444,6 +463,12 @@ async function reloadProfileRuntime(): Promise<void> {
     await refreshConnectorToolCache();
   } catch (err) {
     console.error('[Profiles] Failed to reinitialize MCP after profile switch:', err);
+  }
+  try {
+    resetMemoryAgentScheduler();
+    startMemoryAgentScheduler();
+  } catch (err) {
+    console.error('[Profiles] Failed to restart memory agent scheduler:', err);
   }
 }
 
@@ -1683,6 +1708,116 @@ app.post('/api/memory/restore', async (c) => {
   return c.json({ ok: true, entries });
 });
 
+// ==================== MEMORY AGENT (background self-evolution) ====================
+app.get('/api/memory-agent/settings', (c) => {
+  return c.json({ ok: true, settings: getMemoryAgentSettings() });
+});
+
+app.post('/api/memory-agent/settings', async (c) => {
+  try {
+    const body = await c.req.json();
+    const settings = updateMemoryAgentSettings(body || {});
+    return c.json({ ok: true, settings });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to update memory agent settings' },
+      400
+    );
+  }
+});
+
+app.get('/api/sessions/:id/memory-agent', (c) => {
+  const id = c.req.param('id');
+  if (!db.getSession(id)) return c.json({ error: 'Session not found' }, 404);
+  return c.json({ ok: true, ...getMemoryAgentSessionView(id) });
+});
+
+app.post('/api/sessions/:id/memory-agent/run', (c) => {
+  const id = c.req.param('id');
+  if (!db.getSession(id)) return c.json({ error: 'Session not found' }, 404);
+  if (!getMemoryAgentSettings().enabled) {
+    return c.json(
+      { ok: false, error: 'Memory agent is disabled in Settings → Memory.' },
+      400
+    );
+  }
+  if (getMemoryAgentSessionView(id).running) {
+    return c.json(
+      { ok: false, error: 'A memory build is already running for this session.' },
+      409
+    );
+  }
+  setImmediate(() => {
+    void runMemoryAgentForSession(id, 'manual').catch((err) => {
+      console.error(`[MemoryAgent] Manual build failed for session ${id}:`, err);
+    });
+  });
+  return c.json({ ok: true, started: true, timing: getMemoryAgentTiming(id) });
+});
+
+app.post('/api/sessions/:id/memory-agent/abort', (c) => {
+  const id = c.req.param('id');
+  let aborted = false;
+  for (const run of db.listMemoryAgentRuns(id, 10)) {
+    if (run.status === 'running') {
+      aborted = abortMemoryAgentRun(run.id) || aborted;
+    }
+  }
+  return c.json({ ok: true, aborted });
+});
+
+app.get('/api/memory-agent/runs/:runId', (c) => {
+  const detail = getMemoryAgentRunDetail(c.req.param('runId'));
+  if (!detail) return c.json({ error: 'Memory agent run not found' }, 404);
+  return c.json({ ok: true, ...detail });
+});
+
+app.get('/api/sessions/:id/memory-agent/stream', (c) => {
+  const sessionId = c.req.param('id');
+
+  return streamSSE(c, async (stream) => {
+    const view = getMemoryAgentSessionView(sessionId);
+    const runningRun = view.runs.find((run) => run.status === 'running' && run.isRunning);
+    const activeRun = runningRun ? getMemoryAgentRunDetail(runningRun.id) : null;
+
+    await stream.writeSSE({
+      event: 'memory_agent_snapshot',
+      data: JSON.stringify({ sessionId, ...view, activeRun }),
+    });
+
+    let closed = false;
+    const unsubscribe = memoryAgentEvents.subscribe(sessionId, (evt) => {
+      if (closed) return;
+      stream
+        .writeSSE({ event: evt.type, data: JSON.stringify(evt) })
+        .catch(() => {
+          closed = true;
+        });
+    });
+
+    stream.onAbort(() => {
+      closed = true;
+      unsubscribe();
+    });
+
+    while (!closed) {
+      await stream.sleep(15000);
+      if (closed) break;
+      try {
+        await stream.writeSSE({
+          event: 'ping',
+          data: JSON.stringify({ t: Date.now() }),
+        });
+      } catch {
+        closed = true;
+        break;
+      }
+    }
+
+    unsubscribe();
+  });
+});
+
 // ==================== KNOWLEDGE (.mythgram/knowledge) ====================
 app.get('/api/knowledge', async (c) => {
   const entries = await listKnowledgeEntries();
@@ -1998,6 +2133,7 @@ app.get('/api/sessions/:id', (c) => {
     contextRuns,
     contextPaused,
     contextState,
+    memoryAgent: getMemoryAgentSessionView(id),
   });
 });
 
@@ -2019,6 +2155,7 @@ app.post('/api/sessions/:id/interactive-response', async (c) => {
 app.delete('/api/sessions/:id', (c) => {
   const id = c.req.param('id');
   abortSessionRun(id);
+  stopMemoryAgentForSession(id);
   db.deleteSession(id);
   return c.json({ ok: true });
 });
@@ -2093,6 +2230,7 @@ app.get('/api/sessions/:id/stream', (c) => {
         contextRuns,
         contextPaused,
         contextState,
+        memoryAgent: getMemoryAgentSessionView(sessionId),
       }),
     });
 

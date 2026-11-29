@@ -21,6 +21,18 @@ Mythgram is an autonomous, general-purpose AI software engineering and operation
    - Lazy/on-demand loaded **Settings → Context** section (`webui/src/components/settings/ContextSettings.tsx`).
    - Top-bar **Summary Agent** button on the Chat page (`webui/src/components/SummaryAgentModal.tsx`) showing live SSE streaming of reasoning blocks, pure summary output, pause/resume banners, token savings, and manual trigger controls.
 
+## Memory Agent (`src/memory/agent`)
+A background agent that makes the main agent **self-evolve** by turning finished conversation context into curated long-term memory.
+
+- **Automatic 15-minute wake-up**: every user message starts (or resets) a 15-minute countdown for that chat. When it fires, the Memory Agent reads the main agent's context — **system prompt always excluded**, whether the main agent is running or idle — and updates the files in `.mythgram/memory`.
+- **One build per input**: after a build finishes it stays idle until the user sends a new message; a new message resets the countdown. A build never pauses the main agent because it runs as an independent background stream.
+- **Same model as the main agent**: it reuses the session's provider, model, API key, headers, and reasoning effort. Its toolset is restricted to memory-directory file tools plus `memory_search`, and every file path is validated against `.mythgram/memory`.
+- **Persistent + live**: runs, messages, reasoning, and tool activities are stored in the `memory_agent_runs` / `messages` / `tool_activities` SQLite tables through the same 2-second RAM buffer as sub-agents, so a browser refresh never loses the live stream.
+- **Survives restarts**: pending countdowns are re-armed on startup (an overdue countdown runs immediately); runs interrupted by a restart are marked `aborted` instead of hanging in `running`.
+- **Dashboard**: the top-bar **Memory** button on the Chat page opens a comprehensive dashboard (`webui/src/components/MemoryAgentModal.tsx`) with the live countdown, run history, streaming reasoning, final report, and tool activity. The countdown is only shown in this popup.
+- **Settings → Memory**: lazy/on-demand loaded toggle (`webui/src/components/settings/MemorySettings.tsx`) to turn the Memory Agent on or off. Disabling it aborts active builds and clears pending countdowns.
+- **API**: `GET/POST /api/memory-agent/settings`, `GET /api/sessions/:id/memory-agent`, `POST /api/sessions/:id/memory-agent/run`, `POST /api/sessions/:id/memory-agent/abort`, `GET /api/memory-agent/runs/:runId`, and `GET /api/sessions/:id/memory-agent/stream` (SSE).
+
 ## Completed Features & Systems
 1. **35 Native Function-Calling Tools (Zod Schemas)**:
    - Core Workspace Tools (15): `file_write`, `file_read`, `file_list`, `read_directory`, `grep`, `astgrep`, `glob`, `str_replace`, `apply_patch`, `read_image`, `scan_qr_code`, `fetch_text_from_image`, `archive_files`, `extract_archive`, `shall_tool`.
@@ -66,7 +78,7 @@ Mythgram is an autonomous, general-purpose AI software engineering and operation
 ```
 /home/user/webapp/
 ├── .mythgram/                     # Automatically created & self-healing data directory
-│   ├── mythgram.sqlite            # High-throughput SQLite WAL database (sessions, messages, slides, todos, sub_agent_runs)
+│   ├── mythgram.sqlite            # High-throughput SQLite WAL database (sessions, messages, slides, todos, sub_agent_runs, memory_agent_runs)
 │   ├── artifacts/                 # Stored artifact files + artifacts.json
 │   ├── sub-agents/                # Custom sub-agent JSON files + sub-agents.json + outputs/
 │   ├── custom-agents/             # Custom agent JSON store + logos/ for uploaded agent logos
@@ -89,6 +101,9 @@ Mythgram is an autonomous, general-purpose AI software engineering and operation
 │   │   ├── sub-agent.ts           # Sub-agent execution engine with live streaming & abort cascade
 │   │   └── prompt/
 │   │       └── system-prompt.md   # System prompt with instructions for all 35 tools & systems
+│   ├── memory/
+│   │   ├── index.ts               # .mythgram/memory store (MEMORY.md, USER.md, …)
+│   │   └── agent/                 # Background Memory Agent: scheduler, runner, prompt, tests
 │   ├── lsp/                       # Language Server Protocol engine (JSON-RPC, clients, server registry)
 │   ├── cron/                      # Schedules, cron math, webhook verification, execution engine
 │   ├── deamon/                    # Self-healing process supervisor, watchdog, service installer

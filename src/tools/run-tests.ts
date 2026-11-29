@@ -29,6 +29,7 @@ import { testRestoreCheckpointTool } from './restore_checkpoint/restore_checkpoi
 import { testScheduleTools } from './schedule/schedule.test.js';
 import { testCheckpointSystem } from '../checkpoint/checkpoint.test.js';
 import { testMemorySystem } from '../memory/memory.test.js';
+import { testMemoryAgentSystem } from '../memory/agent/memory-agent.test.js';
 import { testKnowledgeSystem } from '../knowledge/knowledge.test.js';
 import { testScraperSystem } from '../scraper/scraper.test.js';
 import { testWebSearchSystem } from '../web-search/web-search.test.js';
@@ -319,6 +320,7 @@ async function runAll() {
   await testShallTool();
   await testNewToolsSuite();
   await testMemorySystem();
+  await testMemoryAgentSystem();
   await testKnowledgeSystem();
   await testScraperSystem();
   await testWebSearchSystem();
