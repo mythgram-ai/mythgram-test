@@ -24,6 +24,7 @@ import {
   Sparkles,
   PauseCircle,
   Brain,
+  Users,
 } from 'lucide-react';
 import { PromptBox } from '../components/PromptBox';
 import type { UploadedAttachment } from '../components/PromptBox';
@@ -34,6 +35,8 @@ import type {
   PendingInteractiveItem,
 } from '../components/ToolInlineCall';
 import type { SubAgentRunItem } from '../components/SubAgentTab';
+import type { MultiAgentTeamView } from '../lib/multiAgents';
+import { MULTI_AGENT_LEADER_ID } from '../lib/multiAgents';
 
 const ComputerTab = lazy(() =>
   import('../components/ComputerTab').then((m) => ({ default: m.ComputerTab }))
@@ -71,6 +74,9 @@ const MemoryAgentModal = lazy(() =>
 const preloadMemoryAgentModal = () => {
   void import('../components/MemoryAgentModal');
 };
+const MultiAgentRail = lazy(() =>
+  import('../components/MultiAgentRail').then((m) => ({ default: m.MultiAgentRail }))
+);
 
 interface MessageItem {
   id: string;
@@ -96,6 +102,7 @@ interface ChatPageProps {
   workspace: string;
   activeProvider: string;
   activeModel: string;
+  multiAgentTeamId?: string | null;
   onOpenSettings: () => void;
   onOpenWorkspaceModal: () => void;
   onOpenSidebar: () => void;
@@ -207,6 +214,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   workspace,
   activeProvider,
   activeModel,
+  multiAgentTeamId,
   onOpenSettings,
   onOpenWorkspaceModal,
   onOpenSidebar,
@@ -237,6 +245,24 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const [pausedContextLabel, setPausedContextLabel] = useState<string | null>(null);
   const [sessionWorkspace, setSessionWorkspace] = useState(workspace);
 
+  // Multi-agent team chat state. The existing chat UI is reused: selecting a
+  // leader/member only swaps the stream that the chat is connected to.
+  const [maTeamId, setMaTeamId] = useState<string | null>(multiAgentTeamId || null);
+  const [maTeam, setMaTeam] = useState<MultiAgentTeamView | null>(null);
+  const [maActiveAgentId, setMaActiveAgentId] = useState<string>(MULTI_AGENT_LEADER_ID);
+  const isMultiAgent = Boolean(maTeamId && maTeam);
+  const maActiveAgent =
+    maTeam && maActiveAgentId !== MULTI_AGENT_LEADER_ID
+      ? maTeam.members.find((m) => m.id === maActiveAgentId) || null
+      : null;
+  const maActiveAgentName =
+    maActiveAgent?.name || maTeam?.leader.name || 'Team Leader';
+  const maActiveStreamId = maTeamId
+    ? maActiveAgentId === MULTI_AGENT_LEADER_ID
+      ? sessionId
+      : `${sessionId}::${maActiveAgentId}`
+    : null;
+
   // Right Panel State
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTabType>('computer');
@@ -251,6 +277,44 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    if (multiAgentTeamId) setMaTeamId(multiAgentTeamId);
+  }, [multiAgentTeamId]);
+
+  useEffect(() => {
+    if (!maTeamId) {
+      setMaTeam(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/multi-agent/teams/${encodeURIComponent(maTeamId)}`
+        );
+        const data = await res.json();
+        if (!cancelled && data?.team) {
+          setMaTeam(data.team);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [maTeamId]);
+
+  useEffect(() => {
+    if (!maTeam) return;
+    if (
+      maActiveAgentId !== MULTI_AGENT_LEADER_ID &&
+      !maTeam.members.some((m) => m.id === maActiveAgentId)
+    ) {
+      setMaActiveAgentId(MULTI_AGENT_LEADER_ID);
+    }
+  }, [maTeam, maActiveAgentId]);
 
   useEffect(() => {
     scrollToBottom();
@@ -289,18 +353,44 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     let reconnectTimer: any = null;
 
     setLoadingReplay(true);
+    setMessages([]);
+    setActivities([]);
+    setSubAgentRuns([]);
+    setTodos([]);
+    setPendingInteractions([]);
+    setContextRunsCount(0);
+    setIsSummaryStreaming(false);
+    setPausedContextLabel(null);
+
+    const streamUrl =
+      maTeamId && maActiveAgentId !== MULTI_AGENT_LEADER_ID
+        ? `/api/multi-agent/chats/${encodeURIComponent(
+            sessionId
+          )}/agents/${encodeURIComponent(maActiveAgentId)}/stream`
+        : `/api/sessions/${sessionId}/stream`;
 
     const connectSSE = () => {
       if (cancelled) return;
-      es = new EventSource(`/api/sessions/${sessionId}/stream`);
+      es = new EventSource(streamUrl);
 
       es.addEventListener('replay_snapshot', (e: MessageEvent) => {
         if (cancelled) return;
         try {
           const data = JSON.parse(e.data);
+          if (data.multiAgent?.team) {
+            setMaTeam(data.multiAgent.team);
+            setMaTeamId(data.multiAgent.teamId || data.multiAgent.team.id);
+          } else if (
+            data.session?.origin === 'multi_agent' &&
+            data.session?.schedule_id
+          ) {
+            setMaTeamId((prev) => prev || data.session.schedule_id);
+          }
           if (data.session) {
             setIsRunning(
-              Boolean(data.session.isRunning || data.session.status === 'running')
+              data.multiAgent
+                ? Boolean(data.session.isRunning)
+                : Boolean(data.session.isRunning || data.session.status === 'running')
             );
             setContextTokens(data.session.context_tokens || 0);
             setContextWindow(data.session.contextWindow || 128000);
@@ -678,7 +768,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       if (reconnectTimer) clearTimeout(reconnectTimer);
       es?.close();
     };
-  }, [sessionId]);
+  }, [sessionId, maTeamId, maActiveAgentId]);
 
   const handleSendPrompt = async (attachments: UploadedAttachment[]) => {
     const text = prompt;
@@ -694,10 +784,21 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     };
     setMessages((prev) => [...prev, tempUserMsg]);
 
+    const promptUrl =
+      maTeamId && maActiveAgentId !== MULTI_AGENT_LEADER_ID
+        ? `/api/multi-agent/chats/${encodeURIComponent(
+            sessionId
+          )}/agents/${encodeURIComponent(maActiveAgentId)}/prompt`
+        : maTeamId
+        ? `/api/multi-agent/chats/${encodeURIComponent(
+            sessionId
+          )}/agents/${MULTI_AGENT_LEADER_ID}/prompt`
+        : `/api/sessions/${sessionId}/prompt`;
+
     const attemptSend = async () => {
       while (true) {
         try {
-          const res = await fetch(`/api/sessions/${sessionId}/prompt`, {
+          const res = await fetch(promptUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -724,7 +825,12 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   };
 
   const handleAbort = async () => {
-    await fetch(`/api/sessions/${sessionId}/abort`, { method: 'POST' });
+    const abortUrl = maTeamId
+      ? `/api/multi-agent/chats/${encodeURIComponent(
+          sessionId
+        )}/agents/${encodeURIComponent(maActiveAgentId)}/abort`
+      : `/api/sessions/${sessionId}/abort`;
+    await fetch(abortUrl, { method: 'POST' });
     setIsRunning(false);
     setIsThinkingNetwork(false);
   };
@@ -807,6 +913,15 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             <span className="version-block">v1</span>
           </div>
 
+          {isMultiAgent && maTeam && (
+            <div className="topbar-badge multi-agent-active-badge" title="Active multi-agent team">
+              <Users size={12} />
+              <span>
+                {maTeam.name} · {maActiveAgentName}
+              </span>
+            </div>
+          )}
+
           {todos.length > 0 && (
             <div
               className="topbar-badge"
@@ -821,26 +936,28 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </div>
 
         <div className="topbar-right">
-          <button
-            type="button"
-            className={`topbar-btn summary-agent-trigger memory-agent-trigger ${
-              memoryAgentRunning ? 'is-streaming' : ''
-            }`}
-            onPointerEnter={preloadMemoryAgentModal}
-            onFocus={preloadMemoryAgentModal}
-            onClick={() => setMemoryModalOpen(true)}
-            title="Open the Memory Agent dashboard and live memory-build stream"
-            aria-haspopup="dialog"
-            aria-expanded={memoryModalOpen}
-          >
-            <Brain size={13} />
-            <span>Memory</span>
-            {memoryAgentRunning ? (
-              <span className="context-trigger-pct">LIVE</span>
-            ) : !memoryAgentEnabled ? (
-              <span className="context-trigger-pct">OFF</span>
-            ) : null}
-          </button>
+          {!isMultiAgent && (
+            <button
+              type="button"
+              className={`topbar-btn summary-agent-trigger memory-agent-trigger ${
+                memoryAgentRunning ? 'is-streaming' : ''
+              }`}
+              onPointerEnter={preloadMemoryAgentModal}
+              onFocus={preloadMemoryAgentModal}
+              onClick={() => setMemoryModalOpen(true)}
+              title="Open the Memory Agent dashboard and live memory-build stream"
+              aria-haspopup="dialog"
+              aria-expanded={memoryModalOpen}
+            >
+              <Brain size={13} />
+              <span>Memory</span>
+              {memoryAgentRunning ? (
+                <span className="context-trigger-pct">LIVE</span>
+              ) : !memoryAgentEnabled ? (
+                <span className="context-trigger-pct">OFF</span>
+              ) : null}
+            </button>
+          )}
 
           <button
             type="button"
@@ -999,7 +1116,18 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       </header>
 
       {/* Split Layout: Conversation Stream + Optional Right Panel */}
-      <div className="chat-split-layout">
+      <div className={`chat-split-layout ${isMultiAgent ? 'has-multi-agent' : ''}`}>
+        {isMultiAgent && maTeam && (
+          <Suspense
+            fallback={<div className="multi-agent-rail-loading">Loading team...</div>}
+          >
+            <MultiAgentRail
+              team={maTeam}
+              activeAgentId={maActiveAgentId}
+              onSelectAgent={setMaActiveAgentId}
+            />
+          </Suspense>
+        )}
         <div className="chat-conversation-column">
           <div className="chat-messages-scroll">
             <div className="chat-messages-inner">
@@ -1262,6 +1390,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         <Suspense fallback={null}>
           <SummaryAgentModal
             sessionId={sessionId}
+            targetId={isMultiAgent ? maActiveStreamId || undefined : undefined}
             isOpen={summaryModalOpen}
             onClose={() => setSummaryModalOpen(false)}
             onOpenContextSettings={onOpenSettings}
@@ -1269,7 +1398,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </Suspense>
       )}
 
-      {memoryModalOpen && (
+      {!isMultiAgent && memoryModalOpen && (
         <Suspense fallback={null}>
           <MemoryAgentModal
             sessionId={sessionId}

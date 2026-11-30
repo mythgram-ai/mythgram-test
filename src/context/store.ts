@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import {
+  ContextAgentScope,
   ContextManagementMode,
   ContextManagementSettings,
   ContextRunRecord,
@@ -99,7 +100,7 @@ const pausedTargets = new Map<
   {
     targetId: string;
     sessionId: string;
-    scope: 'main' | 'sub_agent';
+    scope: ContextAgentScope;
     agentName: string;
     method: 'compact' | 'sliding';
     runId: string;
@@ -300,7 +301,10 @@ function getPersistedSessionRuns(sessionId: string): ContextRunRecord[] {
   }
 }
 
-export function listContextRunsForSession(sessionId: string): ContextRunRecord[] {
+export function listContextRunsForSession(
+  sessionId: string,
+  targetId?: string
+): ContextRunRecord[] {
   const persisted = getPersistedSessionRuns(sessionId);
   const merged = new Map<string, ContextRunRecord>();
   for (const r of persisted) {
@@ -318,7 +322,11 @@ export function listContextRunsForSession(sessionId: string): ContextRunRecord[]
       merged.set(live.id, live);
     }
   }
-  return Array.from(merged.values()).sort((a, b) => b.startedAt - a.startedAt);
+  let runs = Array.from(merged.values());
+  if (targetId) {
+    runs = runs.filter((r) => r.targetId === targetId);
+  }
+  return runs.sort((a, b) => b.startedAt - a.startedAt);
 }
 
 export function listAllRecentContextRuns(limit = 50): ContextRunRecord[] {
@@ -357,7 +365,7 @@ export function getContextRunById(runId: string): ContextRunRecord | null {
 export function markTargetPausedForContext(info: {
   targetId: string;
   sessionId: string;
-  scope: 'main' | 'sub_agent';
+  scope: ContextAgentScope;
   agentName: string;
   method: 'compact' | 'sliding';
   runId: string;
@@ -393,11 +401,11 @@ export function markTargetResumedFromContext(targetId: string) {
   }
 }
 
-export function getPausedTargetsForSession(sessionId: string) {
+export function getPausedTargetsForSession(sessionId: string, targetId?: string) {
   const list: Array<{
     targetId: string;
     sessionId: string;
-    scope: 'main' | 'sub_agent';
+    scope: ContextAgentScope;
     agentName: string;
     method: 'compact' | 'sliding';
     runId: string;
@@ -405,7 +413,9 @@ export function getPausedTargetsForSession(sessionId: string) {
   }> = [];
   for (const item of pausedTargets.values()) {
     if (item.sessionId === sessionId || item.targetId === sessionId) {
-      list.push(item);
+      if (!targetId || item.targetId === targetId) {
+        list.push(item);
+      }
     }
   }
   return list;

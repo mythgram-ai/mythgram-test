@@ -25,7 +25,7 @@ export interface ContextRunItem {
   id: string;
   sessionId: string;
   targetId: string;
-  scope: 'main' | 'sub_agent';
+  scope: 'main' | 'sub_agent' | 'multi_agent';
   agentName: string;
   method: 'compact' | 'sliding';
   status: 'running' | 'completed' | 'error' | 'aborted';
@@ -56,7 +56,7 @@ export interface ContextRunItem {
 export interface PausedAgentInfo {
   targetId: string;
   sessionId: string;
-  scope: 'main' | 'sub_agent';
+  scope: 'main' | 'sub_agent' | 'multi_agent';
   agentName: string;
   method: 'compact' | 'sliding';
   runId: string;
@@ -79,6 +79,7 @@ export interface SessionContextStateView {
 
 interface SummaryAgentModalProps {
   sessionId: string;
+  targetId?: string;
   isOpen: boolean;
   onClose: () => void;
   onOpenContextSettings?: () => void;
@@ -97,6 +98,7 @@ function fmtDuration(start: number, end?: number): string {
 
 export const SummaryAgentModal: React.FC<SummaryAgentModalProps> = ({
   sessionId,
+  targetId,
   isOpen,
   onClose,
   onOpenContextSettings,
@@ -128,10 +130,23 @@ export const SummaryAgentModal: React.FC<SummaryAgentModalProps> = ({
     let cancelled = false;
     let es: EventSource | null = null;
     let reconnectTimer: any = null;
+    const targetQuery = targetId
+      ? `?targetId=${encodeURIComponent(targetId)}`
+      : '';
+    const targetFetchQuery = targetId
+      ? `&targetId=${encodeURIComponent(targetId)}`
+      : '';
+
+    setRuns([]);
+    setPausedAgents([]);
+    setContextState(null);
+    setSelectedRunId(null);
 
     const connect = () => {
       if (cancelled) return;
-      es = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/context/stream`);
+      es = new EventSource(
+        `/api/sessions/${encodeURIComponent(sessionId)}/context/stream${targetQuery}`
+      );
 
       es.addEventListener('context_snapshot', (e: MessageEvent) => {
         if (cancelled) return;
@@ -221,7 +236,11 @@ export const SummaryAgentModal: React.FC<SummaryAgentModalProps> = ({
           return prev.map((r) => (r.id === run.id ? run : r));
         });
         // Refresh session context state snapshot
-        fetch(`/api/context/runs?sessionId=${encodeURIComponent(sessionId)}`)
+        fetch(
+          `/api/context/runs?sessionId=${encodeURIComponent(
+            sessionId
+          )}${targetFetchQuery}`
+        )
           .then((res) => res.json())
           .then((d) => {
             if (d?.state) setContextState(d.state);
@@ -250,7 +269,7 @@ export const SummaryAgentModal: React.FC<SummaryAgentModalProps> = ({
       if (reconnectTimer) clearTimeout(reconnectTimer);
       es?.close();
     };
-  }, [isOpen, sessionId]);
+  }, [isOpen, sessionId, targetId]);
 
   const activeRun =
     runs.find((r) => r.id === selectedRunId) || runs[0] || null;
@@ -271,11 +290,17 @@ export const SummaryAgentModal: React.FC<SummaryAgentModalProps> = ({
         : 'Running Sliding Window Pruning…'
     );
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/context/trigger`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method }),
-      });
+      const targetQuery = targetId
+        ? `?targetId=${encodeURIComponent(targetId)}`
+        : '';
+      const res = await fetch(
+        `/api/sessions/${encodeURIComponent(sessionId)}/context/trigger${targetQuery}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method }),
+        }
+      );
       const data = await res.json();
       if (!data.ok) {
         setActionNotice(data.error || 'Failed to run context operation.');
@@ -303,9 +328,13 @@ export const SummaryAgentModal: React.FC<SummaryAgentModalProps> = ({
   const handleResetContextState = async () => {
     setResetting(true);
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/context/reset`, {
-        method: 'POST',
-      });
+      const targetQuery = targetId
+        ? `?targetId=${encodeURIComponent(targetId)}`
+        : '';
+      const res = await fetch(
+        `/api/sessions/${encodeURIComponent(sessionId)}/context/reset${targetQuery}`,
+        { method: 'POST' }
+      );
       const data = await res.json();
       if (data?.ok) {
         setContextState(data.state || null);

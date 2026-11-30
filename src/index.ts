@@ -47,6 +47,33 @@ import {
   RESTRICTED_SUB_AGENT_TOOLS,
 } from './sub-agents/index.js';
 import {
+  ensureMultiAgentStore,
+  listMultiAgentTeams,
+  getMultiAgentTeam,
+  createOrUpdateMultiAgentTeam,
+  deleteMultiAgentTeam,
+  setActiveMultiAgentTeam,
+  getActiveMultiAgentTeamId,
+  getMultiAgentLogo,
+  toPublicTeam,
+  resolveMultiAgentAgent,
+  multiAgentStreamId,
+  createMultiAgentChat,
+  appendMultiAgentUserPrompt,
+  MULTI_AGENT_LEADER_ID,
+} from './multi-agent/index.js';
+import {
+  runLeaderAgentLoop,
+} from './multi-agent/leader-agent.js';
+import {
+  runMemberAgentLoop,
+} from './multi-agent/member-agent.js';
+import {
+  abortMultiAgentAgent,
+  isMultiAgentAgentRunning,
+  buildMultiAgentSystemPrompt,
+} from './multi-agent/runtime.js';
+import {
   listCustomAgents,
   createOrUpdateCustomAgent,
   deleteCustomAgent,
@@ -204,12 +231,14 @@ import {
   getContextRunById,
   getPausedTargetsForSession,
   prepareManagedAgentContext,
+  estimateTextTokens,
 } from './context/index.js';
 
 // Initialize .mythgram datadir and stores immediately on startup
 initDataDir();
 void ensureArtifactsStore();
 void ensureSubAgentsStore();
+void ensureMultiAgentStore();
 void ensureCustomAgentsStore();
 void ensureSkillsStore();
 void ensureCheckpointStore();
@@ -305,11 +334,14 @@ app.post('/api/context/settings', async (c) => {
 
 app.get('/api/context/runs', (c) => {
   const sessionId = c.req.query('sessionId');
+  const targetId = c.req.query('targetId') || undefined;
   const runs = sessionId
-    ? listContextRunsForSession(sessionId)
+    ? listContextRunsForSession(sessionId, targetId)
     : listAllRecentContextRuns(60);
-  const paused = sessionId ? getPausedTargetsForSession(sessionId) : [];
-  const state = sessionId ? getActiveContextState(sessionId, sessionId) : null;
+  const paused = sessionId ? getPausedTargetsForSession(sessionId, targetId) : [];
+  const state = sessionId
+    ? getActiveContextState(targetId || sessionId, sessionId)
+    : null;
   return c.json({
     ok: true,
     settings: getContextSettings(),
@@ -330,6 +362,8 @@ app.post('/api/sessions/:id/context/trigger', async (c) => {
   const session = db.getSession(sessionId);
   if (!session) return c.json({ ok: false, error: 'Session not found' }, 404);
 
+  const targetId = c.req.query('targetId') || sessionId;
+
   try {
     const body = await c.req.json().catch(() => ({}));
     const method: 'compact' | 'sliding' =
@@ -342,14 +376,48 @@ app.post('/api/sessions/:id/context/trigger', async (c) => {
         : 'compact';
 
     const creds = getProviderRuntimeCredentials(session.provider_id, session.model_id);
-    const historyRows = db.getSessionMessages(sessionId);
-    const sysPrompt = `You are Mythgram, an autonomous AI agent. Active workspace: ${session.workspace}`;
+    const historyRows = db.getSessionMessages(targetId);
+
+    const chat = db.getMultiAgentChat(sessionId);
+    let scope: 'main' | 'multi_agent' = 'main';
+    let agentId = MULTI_AGENT_LEADER_ID;
+    let agentName = 'Mythgram Main Agent (Manual Trigger)';
+    let sysPrompt = `You are Mythgram, an autonomous AI agent. Active workspace: ${session.workspace}`;
+
+    if (chat) {
+      const team = await getMultiAgentTeam(chat.team_id);
+      if (!team) return c.json({ ok: false, error: 'Multi-agent team not found' }, 404);
+
+      if (targetId !== sessionId) {
+        const prefix = `${sessionId}::`;
+        if (!targetId.startsWith(prefix)) {
+          return c.json({ ok: false, error: 'Invalid context target' }, 400);
+        }
+        agentId = targetId.slice(prefix.length);
+      }
+
+      const agent = resolveMultiAgentAgent(team, agentId);
+      if (!agent) return c.json({ ok: false, error: 'Team agent not found' }, 404);
+
+      scope = 'multi_agent';
+      agentName = agent.isLeader
+        ? `Team Leader: ${agent.name}`
+        : `Team Member: ${agent.name}`;
+      sysPrompt = buildMultiAgentSystemPrompt(
+        agent.system_prompt,
+        team.name,
+        agent.isLeader,
+        session.workspace
+      );
+    } else if (targetId !== sessionId) {
+      return c.json({ ok: false, error: 'Invalid context target' }, 400);
+    }
 
     const result = await prepareManagedAgentContext({
       sessionId,
-      targetId: sessionId,
-      scope: 'main',
-      agentName: 'Mythgram Main Agent (Manual Trigger)',
+      targetId,
+      scope,
+      agentName,
       providerId: session.provider_id,
       modelId: session.model_id,
       contextWindow: creds.contextWindow,
@@ -358,10 +426,24 @@ app.post('/api/sessions/:id/context/trigger', async (c) => {
       forceMethod: method,
     });
 
-    db.updateSession(sessionId, { context_tokens: result.totalContextTokens });
+    if (scope === 'multi_agent') {
+      db.upsertMultiAgentAgentContext({
+        chat_id: sessionId,
+        agent_id: agentId,
+        context_tokens: result.totalContextTokens,
+        context_window: creds.contextWindow,
+        updated_at: Date.now(),
+      });
+      if (agentId === MULTI_AGENT_LEADER_ID) {
+        db.updateSession(sessionId, { context_tokens: result.totalContextTokens });
+      }
+    } else {
+      db.updateSession(sessionId, { context_tokens: result.totalContextTokens });
+    }
+
     agentEvents.emit({
       type: 'context_usage',
-      sessionId,
+      sessionId: targetId,
       payload: {
         contextTokens: result.totalContextTokens,
         contextWindow: creds.contextWindow,
@@ -387,26 +469,29 @@ app.post('/api/sessions/:id/context/trigger', async (c) => {
 
 app.post('/api/sessions/:id/context/reset', (c) => {
   const sessionId = c.req.param('id');
-  clearActiveContextState(sessionId);
+  const targetId = c.req.query('targetId') || sessionId;
+  clearActiveContextState(targetId);
   return c.json({
     ok: true,
-    state: getActiveContextState(sessionId, sessionId),
+    state: getActiveContextState(targetId, sessionId),
   });
 });
 
 app.get('/api/sessions/:id/context/stream', (c) => {
   const sessionId = c.req.param('id');
+  const targetId = c.req.query('targetId') || undefined;
 
   return streamSSE(c, async (stream) => {
-    const runs = listContextRunsForSession(sessionId);
-    const paused = getPausedTargetsForSession(sessionId);
-    const state = getActiveContextState(sessionId, sessionId);
+    const runs = listContextRunsForSession(sessionId, targetId);
+    const paused = getPausedTargetsForSession(sessionId, targetId);
+    const state = getActiveContextState(targetId || sessionId, sessionId);
     const settings = getContextSettings();
 
     await stream.writeSSE({
       event: 'context_snapshot',
       data: JSON.stringify({
         sessionId,
+        targetId: targetId || sessionId,
         settings,
         state,
         runs,
@@ -417,6 +502,10 @@ app.get('/api/sessions/:id/context/stream', (c) => {
     let closed = false;
     const unsubscribe = contextEvents.subscribeSession(sessionId, (evt) => {
       if (closed) return;
+      if (targetId) {
+        const evtTarget = (evt as any).targetId || (evt as any).payload?.targetId;
+        if (evtTarget && evtTarget !== targetId) return;
+      }
       stream
         .writeSSE({
           event: evt.type,
@@ -924,6 +1013,362 @@ app.get('/api/sub-agent-runs/:runId/stream', (c) => {
           event: evt.type,
           data: JSON.stringify(evt),
         })
+        .catch(() => {
+          closed = true;
+        });
+    });
+
+    stream.onAbort(() => {
+      closed = true;
+      unsubscribe();
+    });
+
+    while (!closed) {
+      await stream.sleep(15000);
+      if (closed) break;
+      try {
+        await stream.writeSSE({
+          event: 'ping',
+          data: JSON.stringify({ t: Date.now() }),
+        });
+      } catch {
+        closed = true;
+        break;
+      }
+    }
+
+    unsubscribe();
+  });
+});
+
+// ==================== MULTI-AGENT TEAMS & CHATS (src/multi-agent) ====================
+app.get('/api/multi-agent/teams', async (c) => {
+  const teams = await listMultiAgentTeams();
+  return c.json({
+    ok: true,
+    teams: teams.map(toPublicTeam),
+    activeTeamId: getActiveMultiAgentTeamId() || null,
+  });
+});
+
+app.post('/api/multi-agent/teams', async (c) => {
+  try {
+    const body = await c.req.json();
+    const team = await createOrUpdateMultiAgentTeam(body);
+    const teams = await listMultiAgentTeams();
+    return c.json({
+      ok: true,
+      team: toPublicTeam(team),
+      teams: teams.map(toPublicTeam),
+      activeTeamId: getActiveMultiAgentTeamId() || null,
+    });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to save multi-agent team' },
+      400
+    );
+  }
+});
+
+app.put('/api/multi-agent/teams/:id', async (c) => {
+  try {
+    const body = await c.req.json();
+    const team = await createOrUpdateMultiAgentTeam({ ...body, id: c.req.param('id') });
+    const teams = await listMultiAgentTeams();
+    return c.json({
+      ok: true,
+      team: toPublicTeam(team),
+      teams: teams.map(toPublicTeam),
+      activeTeamId: getActiveMultiAgentTeamId() || null,
+    });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to update multi-agent team' },
+      400
+    );
+  }
+});
+
+app.post('/api/multi-agent/teams/deactivate', async (c) => {
+  await setActiveMultiAgentTeam(null);
+  const teams = await listMultiAgentTeams();
+  return c.json({ ok: true, teams: teams.map(toPublicTeam), activeTeamId: null });
+});
+
+app.post('/api/multi-agent/teams/:id/activate', async (c) => {
+  try {
+    const activeTeamId = await setActiveMultiAgentTeam(c.req.param('id'));
+    const teams = await listMultiAgentTeams();
+    return c.json({ ok: true, teams: teams.map(toPublicTeam), activeTeamId });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to activate multi-agent team' },
+      400
+    );
+  }
+});
+
+app.delete('/api/multi-agent/teams/:id', async (c) => {
+  const deleted = await deleteMultiAgentTeam(c.req.param('id'));
+  if (!deleted) {
+    return c.json({ ok: false, error: 'Multi-agent team not found' }, 404);
+  }
+  const teams = await listMultiAgentTeams();
+  return c.json({
+    ok: true,
+    teams: teams.map(toPublicTeam),
+    activeTeamId: getActiveMultiAgentTeamId() || null,
+  });
+});
+
+app.get('/api/multi-agent/teams/:id/logo/:agentId', async (c) => {
+  const logo = await getMultiAgentLogo(c.req.param('id'), c.req.param('agentId'));
+  if (!logo) return c.json({ ok: false, error: 'Logo not found' }, 404);
+  return c.body(logo.buffer as any, 200, {
+    'Content-Type': logo.contentType,
+    'Cache-Control': 'public, max-age=86400',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+});
+
+app.get('/api/multi-agent/teams/:id', async (c) => {
+  const team = await getMultiAgentTeam(c.req.param('id'));
+  if (!team) return c.json({ ok: false, error: 'Multi-agent team not found' }, 404);
+  return c.json({ ok: true, team: toPublicTeam(team) });
+});
+
+app.post('/api/multi-agent/teams/:id/chat', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const result = await createMultiAgentChat({
+      teamId: c.req.param('id'),
+      workspace: body.workspace ? String(body.workspace) : undefined,
+      providerId: body.providerId ? String(body.providerId) : undefined,
+      modelId: body.modelId ? String(body.modelId) : undefined,
+    });
+    return c.json({
+      ok: true,
+      chat: result.chat,
+      sessionId: result.sessionId,
+    });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to create multi-agent chat' },
+      400
+    );
+  }
+});
+
+app.get('/api/multi-agent/chats', (c) => {
+  const teamId = c.req.query('teamId') || undefined;
+  return c.json({ ok: true, chats: db.listMultiAgentChats(teamId) });
+});
+
+app.get('/api/multi-agent/chats/:chatId', async (c) => {
+  const chat = db.getMultiAgentChat(c.req.param('chatId'));
+  if (!chat) return c.json({ ok: false, error: 'Multi-agent chat not found' }, 404);
+  const team = await getMultiAgentTeam(chat.team_id);
+  if (!team) return c.json({ ok: false, error: 'Multi-agent team not found' }, 404);
+  return c.json({
+    ok: true,
+    chat,
+    team: toPublicTeam(team),
+    agents: [
+      {
+        agentId: MULTI_AGENT_LEADER_ID,
+        name: team.leader.name,
+        description: team.leader.description,
+        logo: team.leader.logo,
+        isLeader: true,
+      },
+      ...team.members.map((m) => ({
+        agentId: m.id,
+        name: m.name,
+        description: m.description,
+        logo: m.logo,
+        isLeader: false,
+      })),
+    ],
+  });
+});
+
+app.delete('/api/multi-agent/chats/:chatId', async (c) => {
+  const chatId = c.req.param('chatId');
+  const chat = db.getMultiAgentChat(chatId);
+  if (!chat) return c.json({ ok: false, error: 'Multi-agent chat not found' }, 404);
+  const team = await getMultiAgentTeam(chat.team_id);
+  abortMultiAgentAgent(chatId);
+  for (const member of team?.members || []) {
+    abortMultiAgentAgent(multiAgentStreamId(chatId, member.id));
+  }
+  db.deleteSession(chatId);
+  return c.json({ ok: true });
+});
+
+app.post('/api/multi-agent/chats/:chatId/agents/:agentId/prompt', async (c) => {
+  const chatId = c.req.param('chatId');
+  const agentId = c.req.param('agentId');
+  try {
+    const chat = db.getMultiAgentChat(chatId);
+    if (!chat) return c.json({ ok: false, error: 'Multi-agent chat not found' }, 404);
+    const team = await getMultiAgentTeam(chat.team_id);
+    if (!team) return c.json({ ok: false, error: 'Multi-agent team not found' }, 404);
+    const agent = resolveMultiAgentAgent(team, agentId);
+    if (!agent) return c.json({ ok: false, error: 'Team agent not found' }, 404);
+
+    const body = await c.req.json();
+    const prompt = String(body.prompt || '').trim();
+    if (!prompt) return c.json({ ok: false, error: 'Prompt is required' }, 400);
+
+    if (body.providerId && body.modelId) {
+      db.updateSession(chatId, {
+        provider_id: String(body.providerId),
+        model_id: String(body.modelId),
+      });
+    }
+    if (body.workspace) {
+      db.updateSession(chatId, { workspace: String(body.workspace) });
+    }
+
+    const result = await appendMultiAgentUserPrompt({
+      chatId,
+      agentId,
+      prompt,
+      attachments: body.attachments,
+    });
+
+    if (agent.isLeader) {
+      setImmediate(() => {
+        runLeaderAgentLoop(chatId, team.id).catch((err) => {
+          console.error(`[MultiAgent ${chatId}] Leader loop error:`, err);
+        });
+      });
+    } else {
+      setImmediate(() => {
+        runMemberAgentLoop(chatId, team.id, agent.agentId).catch((err) => {
+          console.error(`[MultiAgent ${chatId}] Member loop error:`, err);
+        });
+      });
+    }
+
+    return c.json({
+      ok: true,
+      userMessageId: result.userMessageId,
+      streamId: result.streamId,
+      session: db.getSession(chatId),
+    });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to send prompt' },
+      400
+    );
+  }
+});
+
+app.post('/api/multi-agent/chats/:chatId/agents/:agentId/abort', (c) => {
+  const streamId = multiAgentStreamId(c.req.param('chatId'), c.req.param('agentId'));
+  const aborted = abortMultiAgentAgent(streamId);
+  return c.json({ ok: true, aborted });
+});
+
+app.get('/api/multi-agent/chats/:chatId/agents/:agentId/stream', async (c) => {
+  const chatId = c.req.param('chatId');
+  const agentId = c.req.param('agentId');
+  const chat = db.getMultiAgentChat(chatId);
+  if (!chat) return c.json({ ok: false, error: 'Multi-agent chat not found' }, 404);
+  const team = await getMultiAgentTeam(chat.team_id);
+  if (!team) return c.json({ ok: false, error: 'Multi-agent team not found' }, 404);
+  const agent = resolveMultiAgentAgent(team, agentId);
+  if (!agent) return c.json({ ok: false, error: 'Team agent not found' }, 404);
+
+  const streamId = multiAgentStreamId(chatId, agentId);
+
+  return streamSSE(c, async (stream) => {
+    const session = db.getSession(chatId);
+    const messages = db.getSessionMessages(streamId);
+    const activities = db.getSessionToolActivities(streamId);
+    const subAgentRuns = db.getSessionSubAgentRuns(streamId).map((r) => ({
+      ...r,
+      isRunning: isSubAgentRunning(r.id),
+    }));
+    const todos = db.getSessionTodos(streamId);
+    const pendingInteractions = getPendingInteractionsForSession(streamId);
+    const creds = session
+      ? getProviderRuntimeCredentials(session.provider_id, session.model_id)
+      : { contextWindow: 128000 };
+    const contextRuns = listContextRunsForSession(chatId, streamId);
+    const contextPaused = getPausedTargetsForSession(chatId, streamId);
+    const contextState = getActiveContextState(streamId, chatId);
+    const storedContext = db.getMultiAgentAgentContext(chatId, agentId);
+    const fallbackContextTokens =
+      messages.reduce((sum, m) => sum + (m.tokens || 0), 0) +
+      estimateTextTokens(
+        buildMultiAgentSystemPrompt(
+          agent.system_prompt,
+          team.name,
+          agent.isLeader,
+          session?.workspace || ''
+        )
+      );
+
+    await stream.writeSSE({
+      event: 'replay_snapshot',
+      data: JSON.stringify({
+        session: session
+          ? {
+              ...session,
+              isRunning: isMultiAgentAgentRunning(streamId),
+              context_tokens:
+                storedContext?.context_tokens ??
+                (agentId === MULTI_AGENT_LEADER_ID
+                  ? session.context_tokens
+                  : fallbackContextTokens),
+              contextWindow:
+                storedContext?.context_window || creds.contextWindow,
+            }
+          : null,
+        messages,
+        activities,
+        subAgentRuns,
+        todos,
+        pendingInteractions,
+        contextRuns,
+        contextPaused,
+        contextState,
+        memoryAgent: null,
+        multiAgent: {
+          chatId,
+          teamId: team.id,
+          streamId,
+          activeAgentId: agent.agentId,
+          team: toPublicTeam(team),
+          agents: [
+            {
+              agentId: MULTI_AGENT_LEADER_ID,
+              name: team.leader.name,
+              description: team.leader.description,
+              logo: team.leader.logo,
+              isLeader: true,
+            },
+            ...team.members.map((m) => ({
+              agentId: m.id,
+              name: m.name,
+              description: m.description,
+              logo: m.logo,
+              isLeader: false,
+            })),
+          ],
+          isRunning: isMultiAgentAgentRunning(streamId),
+        },
+      }),
+    });
+
+    let closed = false;
+    const unsubscribe = agentEvents.subscribe(streamId, (evt) => {
+      if (closed) return;
+      stream
+        .writeSSE({ event: evt.type, data: JSON.stringify(evt) })
         .catch(() => {
           closed = true;
         });
@@ -2231,8 +2676,10 @@ app.get('/api/sessions/:id/stream', (c) => {
     const creds = session
       ? getProviderRuntimeCredentials(session.provider_id, session.model_id)
       : { contextWindow: 128000 };
-    const contextRuns = listContextRunsForSession(sessionId);
-    const contextPaused = getPausedTargetsForSession(sessionId);
+    const multiAgentChat = db.getMultiAgentChat(sessionId);
+    const contextTargetId = multiAgentChat ? sessionId : undefined;
+    const contextRuns = listContextRunsForSession(sessionId, contextTargetId);
+    const contextPaused = getPausedTargetsForSession(sessionId, contextTargetId);
     const contextState = getActiveContextState(sessionId, sessionId);
 
     // 1. Replay current state snapshot immediately upon connect / refresh

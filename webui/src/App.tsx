@@ -24,6 +24,7 @@ import {
   CalendarClock,
   History,
   ChevronUp,
+  Users,
 } from 'lucide-react';
 import { HomePage } from './pages/HomePage';
 import type { ProviderState } from './components/SettingsModal';
@@ -40,6 +41,9 @@ const ArtifactsPage = lazy(() =>
 );
 const SubAgentsPage = lazy(() =>
   import('./pages/SubAgentsPage').then((m) => ({ default: m.SubAgentsPage }))
+);
+const MultiAgentsPage = lazy(() =>
+  import('./pages/MultiAgentsPage').then((m) => ({ default: m.MultiAgentsPage }))
 );
 const CustomAgentsPage = lazy(() =>
   import('./pages/CustomAgentsPage').then((m) => ({ default: m.CustomAgentsPage }))
@@ -101,6 +105,9 @@ const preloadArtifactsPage = () => {
 const preloadSubAgentsPage = () => {
   void import('./pages/SubAgentsPage');
 };
+const preloadMultiAgentsPage = () => {
+  void import('./pages/MultiAgentsPage');
+};
 const preloadCustomAgentsPage = () => {
   void import('./pages/CustomAgentsPage');
 };
@@ -146,6 +153,7 @@ type ActivePageType =
   | 'chat'
   | 'artifacts'
   | 'subagents'
+  | 'multiagents'
   | 'customagents'
   | 'skills'
   | 'memory'
@@ -188,6 +196,7 @@ function parsePageFromLocation(loc: Location): ActivePageType {
   if (parseSessionIdFromLocation(loc)) return 'chat';
   if (loc.pathname.startsWith('/artifacts')) return 'artifacts';
   if (loc.pathname.startsWith('/sub-agents')) return 'subagents';
+  if (loc.pathname.startsWith('/multi-agents')) return 'multiagents';
   if (loc.pathname.startsWith('/custom-agents')) return 'customagents';
   if (loc.pathname.startsWith('/skills')) return 'skills';
   if (loc.pathname.startsWith('/memory')) return 'memory';
@@ -517,6 +526,11 @@ export const App: React.FC = () => {
 
   const renderMainContent = () => {
     if (activePage === 'chat' && activeSessionId) {
+      const activeSessionMeta = sessions.find((s) => s.id === activeSessionId);
+      const multiAgentTeamId =
+        activeSessionMeta?.origin === 'multi_agent'
+          ? activeSessionMeta.schedule_id || null
+          : null;
       return (
         <Suspense fallback={<PageSkeleton />}>
           <ChatPage
@@ -525,6 +539,7 @@ export const App: React.FC = () => {
             workspace={defaultWorkspace}
             activeProvider={activeProvider}
             activeModel={activeModel}
+            multiAgentTeamId={multiAgentTeamId}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
@@ -551,6 +566,18 @@ export const App: React.FC = () => {
           <SubAgentsPage
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
+          />
+        </Suspense>
+      );
+    }
+
+    if (activePage === 'multiagents') {
+      return (
+        <Suspense fallback={<PageSkeleton />}>
+          <MultiAgentsPage
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onOpenSession={navigateToSession}
           />
         </Suspense>
       );
@@ -844,6 +871,17 @@ export const App: React.FC = () => {
 
           <button
             type="button"
+            className={`nav-link ${activePage === 'multiagents' ? 'is-active' : ''}`}
+            title="Multi-Agents"
+            onPointerEnter={preloadMultiAgentsPage}
+            onClick={() => navigateToPage('multiagents', '/multi-agents')}
+          >
+            <Users size={14} style={{ flexShrink: 0 }} />
+            <span className="nav-label">Multi-Agents</span>
+          </button>
+
+          <button
+            type="button"
             className={`nav-link ${activePage === 'customagents' ? 'is-active' : ''}`}
             title="Custom Agents"
             onPointerEnter={preloadCustomAgentsPage}
@@ -1007,12 +1045,20 @@ export const App: React.FC = () => {
                         title="Running in background"
                       />
                     )}
-                    {s.schedule_id && (
-                      <CalendarClock
+                    {s.origin === 'multi_agent' ? (
+                      <Users
                         size={11}
-                        className="session-schedule-icon"
-                        aria-label="Scheduled chat"
+                        className="session-multi-agent-icon"
+                        aria-label="Multi-agent chat"
                       />
+                    ) : (
+                      s.schedule_id && (
+                        <CalendarClock
+                          size={11}
+                          className="session-schedule-icon"
+                          aria-label="Scheduled chat"
+                        />
+                      )
                     )}
                     <span className="list-item-label">{s.title}</span>
                     <Trash2
@@ -1040,12 +1086,20 @@ export const App: React.FC = () => {
                     onPointerEnter={preloadChatPage}
                   >
                     {s.isRunning && <span className="running-dot" />}
-                    {s.schedule_id && (
-                      <CalendarClock
+                    {s.origin === 'multi_agent' ? (
+                      <Users
                         size={11}
-                        className="session-schedule-icon"
-                        aria-label="Scheduled chat"
+                        className="session-multi-agent-icon"
+                        aria-label="Multi-agent chat"
                       />
+                    ) : (
+                      s.schedule_id && (
+                        <CalendarClock
+                          size={11}
+                          className="session-schedule-icon"
+                          aria-label="Scheduled chat"
+                        />
+                      )
                     )}
                     <span className="list-item-label">{s.title}</span>
                     <Trash2
@@ -1073,12 +1127,20 @@ export const App: React.FC = () => {
                     onPointerEnter={preloadChatPage}
                   >
                     {s.isRunning && <span className="running-dot" />}
-                    {s.schedule_id && (
-                      <CalendarClock
+                    {s.origin === 'multi_agent' ? (
+                      <Users
                         size={11}
-                        className="session-schedule-icon"
-                        aria-label="Scheduled chat"
+                        className="session-multi-agent-icon"
+                        aria-label="Multi-agent chat"
                       />
+                    ) : (
+                      s.schedule_id && (
+                        <CalendarClock
+                          size={11}
+                          className="session-schedule-icon"
+                          aria-label="Scheduled chat"
+                        />
+                      )
                     )}
                     <span className="list-item-label">{s.title}</span>
                     <Trash2

@@ -54,6 +54,34 @@ export interface SubAgentRunRow {
   updated_at: number;
 }
 
+export interface MultiAgentTeamRow {
+  id: string;
+  name: string;
+  description: string;
+  logo: string;
+  logo_file?: string | null;
+  leader_json: string;
+  members_json: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MultiAgentChatRow {
+  id: string;
+  team_id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MultiAgentAgentContextRow {
+  chat_id: string;
+  agent_id: string;
+  context_tokens: number;
+  context_window: number;
+  updated_at: number;
+}
+
 export interface MemoryAgentRunRow {
   id: string;
   session_id: string;
@@ -250,6 +278,39 @@ class MythgramDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_sub_agent_runs_parent ON sub_agent_runs(parent_session_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS multi_agent_teams (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        logo TEXT NOT NULL DEFAULT '',
+        logo_file TEXT,
+        leader_json TEXT NOT NULL,
+        members_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS multi_agent_chats (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT 'New Multi-Agent Chat',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_chats_team ON multi_agent_chats(team_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS multi_agent_agent_context (
+        chat_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        context_tokens INTEGER NOT NULL DEFAULT 0,
+        context_window INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, agent_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_agent_context_chat ON multi_agent_agent_context(chat_id);
 
       CREATE TABLE IF NOT EXISTS memory_agent_runs (
         id TEXT PRIMARY KEY,
@@ -640,6 +701,18 @@ class MythgramDatabase {
     this.db.prepare(`DELETE FROM session_todos WHERE session_id = ?`).run(id);
     this.db.prepare(`DELETE FROM sub_agent_runs WHERE parent_session_id = ?`).run(id);
 
+    // Multi-agent chats keep member conversations in sibling stream ids (chatId::memberId).
+    const memberStreamPrefix = `${id}::%`;
+    for (const [msgId, buf] of this.ramMessages.entries()) {
+      if (buf.sessionId.startsWith(`${id}::`)) this.ramMessages.delete(msgId);
+    }
+    this.db.prepare(`DELETE FROM messages WHERE session_id LIKE ?`).run(memberStreamPrefix);
+    this.db
+      .prepare(`DELETE FROM tool_activities WHERE session_id LIKE ?`)
+      .run(memberStreamPrefix);
+    this.db.prepare(`DELETE FROM multi_agent_chats WHERE id = ?`).run(id);
+    this.db.prepare(`DELETE FROM multi_agent_agent_context WHERE chat_id = ?`).run(id);
+
     // Memory-agent runs live in their own stream id, so cascade their messages too.
     for (const run of this.listMemoryAgentRuns(id, 1000)) {
       for (const [msgId, buf] of this.ramMessages.entries()) {
@@ -692,6 +765,125 @@ class MythgramDatabase {
       `SELECT * FROM sub_agent_runs WHERE parent_session_id = ? ORDER BY created_at ASC`
     );
     return stmt.all(parentSessionId) as unknown as SubAgentRunRow[];
+  }
+
+  // ==================== MULTI-AGENT TEAM & CHAT METHODS ====================
+
+  public upsertMultiAgentTeam(team: MultiAgentTeamRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_teams (
+        id, name, description, logo, logo_file, leader_json, members_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        logo = excluded.logo,
+        logo_file = excluded.logo_file,
+        leader_json = excluded.leader_json,
+        members_json = excluded.members_json,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      team.id,
+      team.name,
+      team.description,
+      team.logo,
+      team.logo_file ?? null,
+      team.leader_json,
+      team.members_json,
+      team.created_at,
+      team.updated_at
+    );
+  }
+
+  public getMultiAgentTeam(id: string): MultiAgentTeamRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM multi_agent_teams WHERE id = ?`);
+    const row = stmt.get(id) as unknown as MultiAgentTeamRow | undefined;
+    return row || null;
+  }
+
+  public listMultiAgentTeams(): MultiAgentTeamRow[] {
+    const stmt = this.db.prepare(
+      `SELECT * FROM multi_agent_teams ORDER BY created_at ASC`
+    );
+    return stmt.all() as unknown as MultiAgentTeamRow[];
+  }
+
+  public deleteMultiAgentTeam(id: string) {
+    for (const chat of this.listMultiAgentChats(id)) {
+      this.deleteSession(chat.id);
+    }
+    this.db.prepare(`DELETE FROM multi_agent_teams WHERE id = ?`).run(id);
+  }
+
+  public createMultiAgentChat(chat: MultiAgentChatRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_chats (id, team_id, title, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    stmt.run(chat.id, chat.team_id, chat.title, chat.created_at, chat.updated_at);
+  }
+
+  public getMultiAgentChat(id: string): MultiAgentChatRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM multi_agent_chats WHERE id = ?`);
+    const row = stmt.get(id) as unknown as MultiAgentChatRow | undefined;
+    return row || null;
+  }
+
+  public listMultiAgentChats(teamId?: string): MultiAgentChatRow[] {
+    if (teamId) {
+      const stmt = this.db.prepare(
+        `SELECT * FROM multi_agent_chats WHERE team_id = ? ORDER BY updated_at DESC`
+      );
+      return stmt.all(teamId) as unknown as MultiAgentChatRow[];
+    }
+    const stmt = this.db.prepare(
+      `SELECT * FROM multi_agent_chats ORDER BY updated_at DESC`
+    );
+    return stmt.all() as unknown as MultiAgentChatRow[];
+  }
+
+  public updateMultiAgentChatTitle(id: string, title: string) {
+    this.db
+      .prepare(`UPDATE multi_agent_chats SET title = ?, updated_at = ? WHERE id = ?`)
+      .run(title, Date.now(), id);
+  }
+
+  public deleteMultiAgentChat(id: string) {
+    this.db.prepare(`DELETE FROM multi_agent_chats WHERE id = ?`).run(id);
+  }
+
+  public upsertMultiAgentAgentContext(ctx: MultiAgentAgentContextRow) {
+    this.db
+      .prepare(
+        `INSERT INTO multi_agent_agent_context (
+          chat_id, agent_id, context_tokens, context_window, updated_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(chat_id, agent_id) DO UPDATE SET
+          context_tokens = excluded.context_tokens,
+          context_window = excluded.context_window,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        ctx.chat_id,
+        ctx.agent_id,
+        ctx.context_tokens,
+        ctx.context_window,
+        ctx.updated_at
+      );
+  }
+
+  public getMultiAgentAgentContext(
+    chatId: string,
+    agentId: string
+  ): MultiAgentAgentContextRow | null {
+    const stmt = this.db.prepare(
+      `SELECT * FROM multi_agent_agent_context WHERE chat_id = ? AND agent_id = ?`
+    );
+    const row = stmt.get(chatId, agentId) as unknown as
+      | MultiAgentAgentContextRow
+      | undefined;
+    return row || null;
   }
 
   // ==================== MEMORY AGENT RUN METHODS ====================
