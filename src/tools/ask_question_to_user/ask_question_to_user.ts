@@ -40,7 +40,7 @@ export const askQuestionToUserTool: MythgramTool<typeof askQuestionToUserSchema>
   schema: askQuestionToUserSchema,
   execute: async (args, context) => {
     const response = await waitForUserInteraction({
-      sessionId: context.sessionId,
+      channelId: context.sessionId,
       toolCallId: context.toolCallId || `ask_q_${Date.now()}`,
       activityId: context.activityId,
       kind: 'ask_question_to_user',

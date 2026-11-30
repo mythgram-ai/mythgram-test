@@ -8,7 +8,8 @@ export type InteractiveKind =
 
 export interface PendingInteractivePrompt {
   id: string;
-  sessionId: string;
+  /** Routing channel: a chat session id or a multi-agent thread id. */
+  channelId: string;
   toolCallId: string;
   activityId?: string;
   kind: InteractiveKind;
@@ -19,8 +20,13 @@ export interface PendingInteractivePrompt {
 
 const pendingPrompts = new Map<string, PendingInteractivePrompt>();
 
+/**
+ * Registers a prompt that blocks a tool until the user answers. `channelId` is the id the
+ * answer request will target: a normal chat session id, or a multi-agent agent thread id
+ * (so the same interactive tools work inside team agents reusing the main chat page).
+ */
 export function waitForUserInteraction(params: {
-  sessionId: string;
+  channelId: string;
   toolCallId: string;
   activityId?: string;
   kind: InteractiveKind;
@@ -34,7 +40,7 @@ export function waitForUserInteraction(params: {
     let timer: NodeJS.Timeout | undefined;
     const entry: PendingInteractivePrompt = {
       id: promptId,
-      sessionId: params.sessionId,
+      channelId: params.channelId,
       toolCallId: params.toolCallId,
       activityId: params.activityId,
       kind: params.kind,
@@ -45,7 +51,7 @@ export function waitForUserInteraction(params: {
         pendingPrompts.delete(promptId);
         agentEvents.emit({
           type: 'interactive_resolved',
-          sessionId: params.sessionId,
+          sessionId: params.channelId,
           payload: {
             promptId,
             toolCallId: params.toolCallId,
@@ -66,7 +72,7 @@ export function waitForUserInteraction(params: {
         pendingPrompts.delete(promptId);
         agentEvents.emit({
           type: 'interactive_resolved',
-          sessionId: params.sessionId,
+          sessionId: params.channelId,
           payload: {
             promptId,
             toolCallId: params.toolCallId,
@@ -101,7 +107,7 @@ export function waitForUserInteraction(params: {
 
     agentEvents.emit({
       type: 'interactive_request',
-      sessionId: params.sessionId,
+      sessionId: params.channelId,
       payload: {
         promptId,
         toolCallId: params.toolCallId,
@@ -121,7 +127,7 @@ export function resolveUserInteraction(promptId: string, responseData: any): boo
   return true;
 }
 
-export function getPendingInteractionsForSession(sessionId: string) {
+export function getPendingInteractionsForSession(channelId: string) {
   const list: Array<{
     promptId: string;
     toolCallId: string;
@@ -131,7 +137,7 @@ export function getPendingInteractionsForSession(sessionId: string) {
     createdAt: number;
   }> = [];
   for (const p of pendingPrompts.values()) {
-    if (p.sessionId === sessionId) {
+    if (p.channelId === channelId) {
       list.push({
         promptId: p.id,
         toolCallId: p.toolCallId,
@@ -145,9 +151,9 @@ export function getPendingInteractionsForSession(sessionId: string) {
   return list;
 }
 
-export function cancelPendingInteractionsForSession(sessionId: string) {
+export function cancelPendingInteractionsForSession(channelId: string) {
   for (const [id, p] of pendingPrompts.entries()) {
-    if (p.sessionId === sessionId) {
+    if (p.channelId === channelId) {
       pendingPrompts.delete(id);
       p.resolve({ cancelled: true, reason: 'Session aborted by user.' });
     }

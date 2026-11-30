@@ -36,7 +36,7 @@ export const connectApplicationsConnectorsTool: MythgramTool<
 
     try {
       await waitForUserInteraction({
-        sessionId: context.sessionId,
+        channelId: context.sessionId,
         toolCallId: context.toolCallId || `connect_${Date.now()}`,
         activityId: context.activityId,
         kind: 'connect_connector',

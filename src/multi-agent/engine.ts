@@ -778,6 +778,15 @@ async function executeNativeToolCall(
         agentId: agent.agentId,
         agentRole: agent.role,
       },
+      // Tag UI actions with the agent so the shared chat page can focus the right agent.
+      onUiAction: (action) => {
+        agentEvents.emit({
+          type: 'ui_action',
+          sessionId: thread.id,
+          payload: { ...action, agentId: agent.agentId, teamId },
+          timestamp: Date.now(),
+        });
+      },
     });
   } catch (toolErr: any) {
     status = 'error';

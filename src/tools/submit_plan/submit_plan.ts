@@ -19,7 +19,7 @@ export const submitPlanTool: MythgramTool<typeof submitPlanSchema> = {
   schema: submitPlanSchema,
   execute: async (args, context) => {
     const response = await waitForUserInteraction({
-      sessionId: context.sessionId,
+      channelId: context.sessionId,
       toolCallId: context.toolCallId || `plan_${Date.now()}`,
       activityId: context.activityId,
       kind: 'submit_plan',

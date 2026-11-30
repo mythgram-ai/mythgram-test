@@ -616,12 +616,20 @@ export const App: React.FC = () => {
       return (
         <Suspense fallback={<PageSkeleton />}>
           <MultiAgentChatPage
-            key={`${multiAgentChat.teamId}:${multiAgentChat.agentId || ''}`}
+            key={multiAgentChat.teamId}
             teamId={multiAgentChat.teamId}
             initialAgentId={multiAgentChat.agentId}
+            workspace={defaultWorkspace}
+            activeProvider={activeProvider}
+            activeModel={activeModel}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
+            onSessionsChanged={loadSessions}
             onBackToTeams={() => navigateToPage('multiagent', '/multi-agent')}
+            onSelectAgent={(agentId) =>
+              navigateToMultiAgentChat(multiAgentChat.teamId, agentId)
+            }
           />
         </Suspense>
       );

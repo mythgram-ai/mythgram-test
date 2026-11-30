@@ -36,7 +36,7 @@ export const askForSomethingTool: MythgramTool<typeof askForSomethingSchema> = {
   schema: askForSomethingSchema,
   execute: async (args, context) => {
     const response = await waitForUserInteraction({
-      sessionId: context.sessionId,
+      channelId: context.sessionId,
       toolCallId: context.toolCallId || `ask_for_${Date.now()}`,
       activityId: context.activityId,
       kind: 'ask_for_something',

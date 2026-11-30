@@ -100,6 +100,15 @@ interface ChatPageProps {
   onOpenWorkspaceModal: () => void;
   onOpenSidebar: () => void;
   onSessionsChanged: (force?: boolean) => void;
+  /**
+   * Optional side panel rendered before the conversation column. Used by team agents to
+   * show the leader/member roster (and team feed) next to the standard chat. When present,
+   * the top-bar buttons for Memory/Summary and the Computer/Browser/Artifact/Sub-Agent/
+   * Slides/Files/Terminal panels are hidden because they do not apply to team agents.
+   */
+  sidePanel?: React.ReactNode;
+  /** When true, hide main-agent-only top-bar controls and right-panel tabs. */
+  teamMode?: boolean;
 }
 
 export type RightTabType =
@@ -211,6 +220,8 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   onOpenWorkspaceModal,
   onOpenSidebar,
   onSessionsChanged,
+  sidePanel,
+  teamMode = false,
 }) => {
   const [prompt, setPrompt] = useState('');
   const [loadingReplay, setLoadingReplay] = useState(true);
@@ -821,47 +832,51 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </div>
 
         <div className="topbar-right">
-          <button
-            type="button"
-            className={`topbar-btn summary-agent-trigger memory-agent-trigger ${
-              memoryAgentRunning ? 'is-streaming' : ''
-            }`}
-            onPointerEnter={preloadMemoryAgentModal}
-            onFocus={preloadMemoryAgentModal}
-            onClick={() => setMemoryModalOpen(true)}
-            title="Open the Memory Agent dashboard and live memory-build stream"
-            aria-haspopup="dialog"
-            aria-expanded={memoryModalOpen}
-          >
-            <Brain size={13} />
-            <span>Memory</span>
-            {memoryAgentRunning ? (
-              <span className="context-trigger-pct">LIVE</span>
-            ) : !memoryAgentEnabled ? (
-              <span className="context-trigger-pct">OFF</span>
-            ) : null}
-          </button>
+          {!teamMode && (
+            <>
+              <button
+                type="button"
+                className={`topbar-btn summary-agent-trigger memory-agent-trigger ${
+                  memoryAgentRunning ? 'is-streaming' : ''
+                }`}
+                onPointerEnter={preloadMemoryAgentModal}
+                onFocus={preloadMemoryAgentModal}
+                onClick={() => setMemoryModalOpen(true)}
+                title="Open the Memory Agent dashboard and live memory-build stream"
+                aria-haspopup="dialog"
+                aria-expanded={memoryModalOpen}
+              >
+                <Brain size={13} />
+                <span>Memory</span>
+                {memoryAgentRunning ? (
+                  <span className="context-trigger-pct">LIVE</span>
+                ) : !memoryAgentEnabled ? (
+                  <span className="context-trigger-pct">OFF</span>
+                ) : null}
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn summary-agent-trigger ${
-              isSummaryStreaming ? 'is-streaming' : ''
-            }`}
-            onPointerEnter={preloadSummaryAgentModal}
-            onFocus={preloadSummaryAgentModal}
-            onClick={() => setSummaryModalOpen(true)}
-            title="View Summary Agent runs, live streaming reasoning & pure summary output"
-            aria-haspopup="dialog"
-            aria-expanded={summaryModalOpen}
-          >
-            <Sparkles size={13} />
-            <span>Summary Agent</span>
-            {(contextRunsCount > 0 || isSummaryStreaming) && (
-              <span className="context-trigger-pct">
-                {isSummaryStreaming ? 'LIVE' : contextRunsCount}
-              </span>
-            )}
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn summary-agent-trigger ${
+                  isSummaryStreaming ? 'is-streaming' : ''
+                }`}
+                onPointerEnter={preloadSummaryAgentModal}
+                onFocus={preloadSummaryAgentModal}
+                onClick={() => setSummaryModalOpen(true)}
+                title="View Summary Agent runs, live streaming reasoning & pure summary output"
+                aria-haspopup="dialog"
+                aria-expanded={summaryModalOpen}
+              >
+                <Sparkles size={13} />
+                <span>Summary Agent</span>
+                {(contextRunsCount > 0 || isSummaryStreaming) && (
+                  <span className="context-trigger-pct">
+                    {isSummaryStreaming ? 'LIVE' : contextRunsCount}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -876,116 +891,120 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             <span className="context-trigger-pct">{contextPct}%</span>
           </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'computer' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              if (rightPanelOpen && rightTab === 'computer') {
-                setRightPanelOpen(false);
-              } else {
-                setRightPanelOpen(true);
-                setRightTab('computer');
-              }
-            }}
-          >
-            <Monitor size={13} />
-            <span>Computer</span>
-          </button>
+          {!teamMode && (
+            <>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'computer' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  if (rightPanelOpen && rightTab === 'computer') {
+                    setRightPanelOpen(false);
+                  } else {
+                    setRightPanelOpen(true);
+                    setRightTab('computer');
+                  }
+                }}
+              >
+                <Monitor size={13} />
+                <span>Computer</span>
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'browser' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              setRightPanelOpen(true);
-              setRightTab('browser');
-            }}
-          >
-            <Globe size={13} />
-            <span>Browser</span>
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'browser' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                  setRightTab('browser');
+                }}
+              >
+                <Globe size={13} />
+                <span>Browser</span>
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'artifacts' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              setRightPanelOpen(true);
-              setRightTab('artifacts');
-            }}
-          >
-            <Layers size={13} />
-            <span>Artifact</span>
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'artifacts' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                  setRightTab('artifacts');
+                }}
+              >
+                <Layers size={13} />
+                <span>Artifact</span>
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'subagents' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              setRightPanelOpen(true);
-              setRightTab('subagents');
-            }}
-          >
-            <Bot size={13} />
-            <span>Sub-Agent</span>
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'subagents' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                  setRightTab('subagents');
+                }}
+              >
+                <Bot size={13} />
+                <span>Sub-Agent</span>
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'slides' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              setRightPanelOpen(true);
-              setRightTab('slides');
-            }}
-          >
-            <Presentation size={13} />
-            <span>Slides</span>
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'slides' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                  setRightTab('slides');
+                }}
+              >
+                <Presentation size={13} />
+                <span>Slides</span>
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'files' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              setRightPanelOpen(true);
-              setRightTab('files');
-            }}
-          >
-            <FolderTree size={13} />
-            <span>Files</span>
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'files' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                  setRightTab('files');
+                }}
+              >
+                <FolderTree size={13} />
+                <span>Files</span>
+              </button>
 
-          <button
-            type="button"
-            className={`topbar-btn panel-quick-btn ${
-              rightPanelOpen && rightTab === 'terminal' ? 'is-active' : ''
-            }`}
-            onClick={() => {
-              setRightPanelOpen(true);
-              setRightTab('terminal');
-            }}
-          >
-            <TerminalIcon size={13} />
-            <span>Terminal</span>
-          </button>
+              <button
+                type="button"
+                className={`topbar-btn panel-quick-btn ${
+                  rightPanelOpen && rightTab === 'terminal' ? 'is-active' : ''
+                }`}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                  setRightTab('terminal');
+                }}
+              >
+                <TerminalIcon size={13} />
+                <span>Terminal</span>
+              </button>
 
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setRightPanelOpen(!rightPanelOpen)}
-            title="Toggle Right Panel"
-          >
-            <PanelRight size={15} />
-          </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setRightPanelOpen(!rightPanelOpen)}
+                title="Toggle Right Panel"
+              >
+                <PanelRight size={15} />
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -998,8 +1017,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </div>
       </header>
 
-      {/* Split Layout: Conversation Stream + Optional Right Panel */}
-      <div className="chat-split-layout">
+      {/* Split Layout: Optional Side Panel + Conversation Stream + Optional Right Panel */}
+      <div className={`chat-split-layout ${sidePanel ? 'has-side-panel' : ''}`}>
+        {sidePanel}
         <div className="chat-conversation-column">
           <div className="chat-messages-scroll">
             <div className="chat-messages-inner">
@@ -1104,142 +1124,146 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           </div>
         </div>
 
-        {/* Right Side Panel (Computer, Browser, Artifact, Sub-Agent, Slides, Files, Terminal) */}
-        {rightPanelOpen && (
-          <div
-            className="panel-overlay"
-            aria-hidden="true"
-            onClick={() => setRightPanelOpen(false)}
-          />
-        )}
-        {rightPanelOpen && (
-          <aside className="right-panel">
-            <div className="right-panel-header">
-              <div className="right-panel-tabs">
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'computer' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('computer')}
-                >
-                  <Monitor size={13} />
-                  <span>Computer</span>
-                </button>
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'browser' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('browser')}
-                >
-                  <Globe size={13} />
-                  <span>Browser</span>
-                </button>
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'artifacts' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('artifacts')}
-                >
-                  <Layers size={13} />
-                  <span>Artifact</span>
-                </button>
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'subagents' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('subagents')}
-                >
-                  <Bot size={13} />
-                  <span>Sub-Agent</span>
-                </button>
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'slides' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('slides')}
-                >
-                  <Presentation size={13} />
-                  <span>Slides</span>
-                </button>
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'files' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('files')}
-                >
-                  <FolderTree size={13} />
-                  <span>Files</span>
-                </button>
-                <button
-                  type="button"
-                  className={`panel-tab-btn ${
-                    rightTab === 'terminal' ? 'is-active' : ''
-                  }`}
-                  onClick={() => setRightTab('terminal')}
-                >
-                  <TerminalIcon size={13} />
-                  <span>Terminal</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                className="icon-btn right-panel-close"
-                aria-label="Close panel"
-                title="Close panel"
+        {!teamMode && (
+          <>
+            {/* Right Side Panel (Computer, Browser, Artifact, Sub-Agent, Slides, Files, Terminal) */}
+            {rightPanelOpen && (
+              <div
+                className="panel-overlay"
+                aria-hidden="true"
                 onClick={() => setRightPanelOpen(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
+              />
+            )}
+            {rightPanelOpen && (
+              <aside className="right-panel">
+                <div className="right-panel-header">
+                  <div className="right-panel-tabs">
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'computer' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('computer')}
+                    >
+                      <Monitor size={13} />
+                      <span>Computer</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'browser' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('browser')}
+                    >
+                      <Globe size={13} />
+                      <span>Browser</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'artifacts' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('artifacts')}
+                    >
+                      <Layers size={13} />
+                      <span>Artifact</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'subagents' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('subagents')}
+                    >
+                      <Bot size={13} />
+                      <span>Sub-Agent</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'slides' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('slides')}
+                    >
+                      <Presentation size={13} />
+                      <span>Slides</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'files' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('files')}
+                    >
+                      <FolderTree size={13} />
+                      <span>Files</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`panel-tab-btn ${
+                        rightTab === 'terminal' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setRightTab('terminal')}
+                    >
+                      <TerminalIcon size={13} />
+                      <span>Terminal</span>
+                    </button>
+                  </div>
 
-            <div className="right-panel-body">
-              <Suspense fallback={<PanelFallback />}>
-                {rightTab === 'computer' && (
-                  <ComputerTab
-                    activities={activities}
-                    selectedActivityId={selectedActivityId}
-                    onSelectActivity={setSelectedActivityId}
-                  />
-                )}
-                {rightTab === 'browser' && (
-                  <BrowserTab embeddedUrl={embeddedBrowserUrl} />
-                )}
-                {rightTab === 'artifacts' && (
-                  <ArtifactTab
-                    selectedArtifactId={selectedArtifactId}
-                    onSelectArtifactId={setSelectedArtifactId}
-                  />
-                )}
-                {rightTab === 'subagents' && (
-                  <SubAgentTab
-                    runs={subAgentRuns}
-                    selectedRunId={selectedSubAgentRunId}
-                    onSelectRunId={setSelectedSubAgentRunId}
-                  />
-                )}
-                {rightTab === 'slides' && (
-                  <SlidesTab
-                    sessionId={sessionId}
-                    selectedProjectId={selectedSlideProjectId}
-                    onSelectProjectId={setSelectedSlideProjectId}
-                  />
-                )}
-                {rightTab === 'files' && (
-                  <FilesTab workspace={sessionWorkspace} />
-                )}
-                {rightTab === 'terminal' && (
-                  <TerminalTab workspace={sessionWorkspace} />
-                )}
-              </Suspense>
-            </div>
-          </aside>
+                  <button
+                    type="button"
+                    className="icon-btn right-panel-close"
+                    aria-label="Close panel"
+                    title="Close panel"
+                    onClick={() => setRightPanelOpen(false)}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                <div className="right-panel-body">
+                  <Suspense fallback={<PanelFallback />}>
+                    {rightTab === 'computer' && (
+                      <ComputerTab
+                        activities={activities}
+                        selectedActivityId={selectedActivityId}
+                        onSelectActivity={setSelectedActivityId}
+                      />
+                    )}
+                    {rightTab === 'browser' && (
+                      <BrowserTab embeddedUrl={embeddedBrowserUrl} />
+                    )}
+                    {rightTab === 'artifacts' && (
+                      <ArtifactTab
+                        selectedArtifactId={selectedArtifactId}
+                        onSelectArtifactId={setSelectedArtifactId}
+                      />
+                    )}
+                    {rightTab === 'subagents' && (
+                      <SubAgentTab
+                        runs={subAgentRuns}
+                        selectedRunId={selectedSubAgentRunId}
+                        onSelectRunId={setSelectedSubAgentRunId}
+                      />
+                    )}
+                    {rightTab === 'slides' && (
+                      <SlidesTab
+                        sessionId={sessionId}
+                        selectedProjectId={selectedSlideProjectId}
+                        onSelectProjectId={setSelectedSlideProjectId}
+                      />
+                    )}
+                    {rightTab === 'files' && (
+                      <FilesTab workspace={sessionWorkspace} />
+                    )}
+                    {rightTab === 'terminal' && (
+                      <TerminalTab workspace={sessionWorkspace} />
+                    )}
+                  </Suspense>
+                </div>
+              </aside>
+            )}
+          </>
         )}
       </div>
 
@@ -1258,7 +1282,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </Suspense>
       )}
 
-      {summaryModalOpen && (
+      {!teamMode && summaryModalOpen && (
         <Suspense fallback={null}>
           <SummaryAgentModal
             sessionId={sessionId}
@@ -1269,7 +1293,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </Suspense>
       )}
 
-      {memoryModalOpen && (
+      {!teamMode && memoryModalOpen && (
         <Suspense fallback={null}>
           <MemoryAgentModal
             sessionId={sessionId}

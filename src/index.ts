@@ -206,7 +206,7 @@ import {
   prepareManagedAgentContext,
 } from './context/index.js';
 import { ensureMultiAgentStore } from './multi-agent/index.js';
-import { multiAgentRoutes } from './multi-agent/routes.js';
+import { multiAgentRoutes, multiAgentSessionRoutes } from './multi-agent/routes.js';
 
 // Initialize .mythgram datadir and stores immediately on startup
 initDataDir();
@@ -238,6 +238,9 @@ app.use('*', cors());
 
 // ==================== MULTI-AGENT TEAMS (src/multi-agent) ====================
 app.route('/api/multi-agent', multiAgentRoutes);
+// Session-style bridge for team agents: mounted before the main session routes so a team
+// thread id is handled here and every other /api/sessions/* request falls through.
+app.route('/api', multiAgentSessionRoutes);
 
 // ==================== HEALTH & INFO ====================
 app.get('/api/health', (c) => {
