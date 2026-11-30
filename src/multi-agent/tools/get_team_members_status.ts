@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MythgramTool } from '../../tools/types.js';
-import { getAgentStatus } from '../engine.js';
+import { consumeQueuedInputForStatusCheck, getAgentStatus } from '../engine.js';
 
 export const getTeamMembersStatusSchema = z
   .object({
@@ -31,12 +31,24 @@ export const getTeamMembersStatusTool: MythgramTool<typeof getTeamMembersStatusS
 
     const statuses = args.agent_ids.map((id) => getAgentStatus(ma.teamId, id));
 
+    // Reports that piled up while the leader was working are handed over with this result and
+    // removed from the queue, so the leader sees them immediately in one batch.
+    const queued = consumeQueuedInputForStatusCheck(ma.teamId, ma.agentId);
+
     return {
       success: true,
       team_id: ma.teamId,
       count: statuses.length,
       statuses,
-      note: 'Any queued messages delivered to you while you were working are appended to your conversation right after this result, so you always see fresh reports when you check status.',
+      queued_reports: {
+        count: queued.items.length,
+        received: queued.items.length > 0,
+        content: queued.block,
+        note:
+          queued.items.length > 0
+            ? `You just received ${queued.items.length} queued message(s). They are included in this result and were removed from your inbox. Act on all of them now.`
+            : 'No reports were queued while you were working.',
+      },
     };
   },
 };

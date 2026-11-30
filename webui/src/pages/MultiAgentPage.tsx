@@ -13,6 +13,8 @@ import {
   UserRound,
   MessageSquare,
   ArrowRight,
+  MoreVertical,
+  Copy,
 } from 'lucide-react';
 import {
   DEFAULT_MULTI_AGENT_LOGO,
@@ -114,6 +116,8 @@ export const MultiAgentPage: React.FC<MultiAgentPageProps> = ({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [menuOpenTeamId, setMenuOpenTeamId] = useState<string | null>(null);
+  const [pendingEditTeamId, setPendingEditTeamId] = useState<string | null>(null);
 
   const loadTeams = useCallback(async () => {
     const list = await fetchMultiAgentTeams();
@@ -128,6 +132,32 @@ export const MultiAgentPage: React.FC<MultiAgentPageProps> = ({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Opening "Edit team" from a card menu selects the team first, so wait for its detail.
+  useEffect(() => {
+    if (!pendingEditTeamId || !selectedView) return;
+    if (selectedView.team.id !== pendingEditTeamId) return;
+    setPendingEditTeamId(null);
+    setDraft({
+      id: selectedView.team.id,
+      name: selectedView.team.name,
+      description: selectedView.team.description,
+      leaderName: selectedView.leader.name,
+      leaderDescription: selectedView.leader.description,
+      leaderSystemPrompt: selectedView.leader.system_prompt,
+      leaderLogoPreview: selectedView.leader.logo || DEFAULT_MULTI_AGENT_LOGO,
+      useDefaultLeaderLogo: !selectedView.leader.logo?.startsWith('/api/'),
+      members: selectedView.members.map((m) => ({
+        id: m.agent_id,
+        name: m.name,
+        description: m.description,
+        systemPrompt: m.system_prompt,
+        logoPreview: m.logo || DEFAULT_MULTI_AGENT_LOGO,
+        useDefaultLogo: !m.logo?.startsWith('/api/'),
+      })),
+    });
+    setError('');
+  }, [pendingEditTeamId, selectedView]);
 
   useEffect(() => {
     if (!selectedTeamId) {
@@ -146,6 +176,66 @@ export const MultiAgentPage: React.FC<MultiAgentPageProps> = ({
       cancelled = true;
     };
   }, [selectedTeamId]);
+
+  useEffect(() => {
+    if (!menuOpenTeamId) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.closest('.ma-card-menu') || target.closest('.ma-card-menu-btn')) return;
+      setMenuOpenTeamId(null);
+    };
+    window.addEventListener('mousedown', onDocClick);
+    return () => window.removeEventListener('mousedown', onDocClick);
+  }, [menuOpenTeamId]);
+
+  const handleDuplicateTeam = (teamId: string) => {
+    // Open the create form pre-filled from an existing team (new IDs on save).
+    if (teamId !== selectedTeamId) {
+      setSelectedTeamId(teamId);
+    }
+    const view = selectedTeamId === teamId ? selectedView : null;
+    if (!view) {
+      // Wait for the detail fetch triggered by setSelectedTeamId, then prefill.
+      fetchMultiAgentTeam(teamId).then((fetched) => {
+        if (!fetched) return;
+        setDraft({
+          name: `${fetched.team.name} copy`,
+          description: fetched.team.description,
+          leaderName: fetched.leader.name,
+          leaderDescription: fetched.leader.description,
+          leaderSystemPrompt: fetched.leader.system_prompt,
+          leaderLogoPreview: DEFAULT_MULTI_AGENT_LOGO,
+          useDefaultLeaderLogo: true,
+          members: fetched.members.map((m) => ({
+            name: m.name,
+            description: m.description,
+            systemPrompt: m.system_prompt,
+            logoPreview: DEFAULT_MULTI_AGENT_LOGO,
+            useDefaultLogo: true,
+          })),
+        });
+        setError('');
+      });
+      return;
+    }
+    setDraft({
+      name: `${view.team.name} copy`,
+      description: view.team.description,
+      leaderName: view.leader.name,
+      leaderDescription: view.leader.description,
+      leaderSystemPrompt: view.leader.system_prompt,
+      leaderLogoPreview: DEFAULT_MULTI_AGENT_LOGO,
+      useDefaultLeaderLogo: true,
+      members: view.members.map((m) => ({
+        name: m.name,
+        description: m.description,
+        systemPrompt: m.system_prompt,
+        logoPreview: DEFAULT_MULTI_AGENT_LOGO,
+        useDefaultLogo: true,
+      })),
+    });
+    setError('');
+  };
 
   const handleOpenCreate = () => {
     setDraft(newTeamDraft());
@@ -320,32 +410,104 @@ export const MultiAgentPage: React.FC<MultiAgentPageProps> = ({
             </div>
           )}
           {teams.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={`ma-team-card ${selectedTeamId === t.id ? 'is-active' : ''}`}
-              onClick={() => setSelectedTeamId(t.id)}
-            >
-              <img
-                className="ma-team-avatar"
-                src={t.leader_logo || DEFAULT_MULTI_AGENT_LOGO}
-                alt=""
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = DEFAULT_MULTI_AGENT_LOGO;
-                }}
-              />
-              <span className="ma-team-card-body">
-                <span className="ma-team-card-name">{t.name}</span>
-                <span className="ma-team-card-meta">
-                  {t.member_count + 1} agents
-                  {t.running_count > 0 && (
-                    <span className="ma-running-pill">
-                      <span className="ma-running-dot" /> {t.running_count} live
-                    </span>
-                  )}
+            <div key={t.id} className="ma-team-card-wrap">
+              <button
+                type="button"
+                className={`ma-team-card ${selectedTeamId === t.id ? 'is-active' : ''}`}
+                onClick={() => setSelectedTeamId(t.id)}
+              >
+                <img
+                  className="ma-team-avatar"
+                  src={t.leader_logo || DEFAULT_MULTI_AGENT_LOGO}
+                  alt=""
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = DEFAULT_MULTI_AGENT_LOGO;
+                  }}
+                />
+                <span className="ma-team-card-body">
+                  <span className="ma-team-card-name">{t.name}</span>
+                  <span className="ma-team-card-meta">
+                    {t.member_count + 1} agents
+                    {t.running_count > 0 && (
+                      <span className="ma-running-pill">
+                        <span className="ma-running-dot" /> {t.running_count} live
+                      </span>
+                    )}
+                  </span>
                 </span>
-              </span>
-            </button>
+              </button>
+              <button
+                type="button"
+                className="icon-btn ma-card-menu-btn"
+                title="Team options"
+                aria-haspopup="menu"
+                aria-expanded={menuOpenTeamId === t.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpenTeamId((prev) => (prev === t.id ? null : t.id));
+                }}
+              >
+                <MoreVertical size={14} />
+              </button>
+              {menuOpenTeamId === t.id && (
+                <div className="ma-card-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpenTeamId(null);
+                      setSelectedTeamId(t.id);
+                      onOpenTeamChat(t.id);
+                    }}
+                  >
+                    <MessageSquare size={12} /> Open chat
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpenTeamId(null);
+                      setSelectedTeamId(t.id);
+                      // Edit opens after the detail fetch settles.
+                      setPendingEditTeamId(t.id);
+                    }}
+                  >
+                    <Pencil size={12} /> Edit team
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpenTeamId(null);
+                      handleDuplicateTeam(t.id);
+                    }}
+                  >
+                    <Copy size={12} /> Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpenTeamId(null);
+                      void navigator.clipboard?.writeText(t.id).catch(() => undefined);
+                    }}
+                  >
+                    <Copy size={12} /> Copy team ID
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ma-danger"
+                    onClick={() => {
+                      setMenuOpenTeamId(null);
+                      void handleDelete(t.id);
+                    }}
+                  >
+                    <Trash2 size={12} /> Delete team
+                  </button>
+                </div>
+              )}
+            </div>
           ))}
         </aside>
 

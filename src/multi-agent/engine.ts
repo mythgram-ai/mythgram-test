@@ -16,9 +16,11 @@ import {
 import { agentEvents, streamChatCompletionWithRetry } from '../agents/agent.js';
 import { prepareManagedAgentContext } from '../context/index.js';
 import { leaderAgentId, getMultiAgentSettings } from './index.js';
+import type { MultiAgentQueueRow } from '../db/index.js';
 import {
   AgentRef,
   drainQueue,
+  emit,
   enqueueForAgent,
   generateId,
   getThreadForAgent,
@@ -422,6 +424,47 @@ export function getAgentStatus(
     queued_messages: queued,
     last_activity_at: thread?.updated_at ?? null,
   };
+}
+
+/**
+ * Drains the inbox of a running agent (normally the leader) directly into a status-check
+ * result. The queued reports are removed from the queue and returned as one combined block so
+ * the leader sees them in the same turn that asked for status — exactly like a normal delivery,
+ * but without waiting for the current turn to end.
+ */
+export function consumeQueuedInputForStatusCheck(
+  teamId: string,
+  agentId: string
+): { items: MultiAgentQueueRow[]; block: string } {
+  const { items, block } = drainQueue(teamId, agentId);
+  if (items.length === 0) return { items, block: '' };
+  markQueueDelivered(items);
+
+  const thread = getThreadForAgent(teamId, agentId);
+  if (thread) {
+    const from: AgentRef = {
+      agentId: items[0].from_agent_id,
+      name: items[0].from_agent_name,
+      role: items[0].from_agent_role,
+    };
+    // Record the delivery in the team activity log for the dashboard, but do NOT post it as a
+    // chat message: the content already goes back to the model through the tool result.
+    recordConversation({
+      teamId,
+      toThreadId: thread.id,
+      from,
+      to: { agentId, name: getAgentStatus(teamId, agentId).name, role: 'leader' },
+      kind: items[0].kind,
+      content: block,
+    });
+    emit(teamId, 'queue_delivered_to_tool', {
+      agentId,
+      ids: items.map((item) => item.id),
+      count: items.length,
+    });
+  }
+
+  return { items, block };
 }
 
 // ==================== MAIN RUN LOOP ====================

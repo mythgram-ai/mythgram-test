@@ -61,7 +61,7 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-function emit(teamId: string, type: string, payload: any) {
+export function emit(teamId: string, type: string, payload: any) {
   multiAgentEvents.emit({ type, teamId, payload, timestamp: Date.now() });
 }
 

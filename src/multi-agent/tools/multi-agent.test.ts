@@ -159,6 +159,67 @@ export async function testMultiAgentTools() {
   );
   assert.ok(researcherStatus.queued_messages >= 1);
 
+  // 7b. Any report queued for the leader is delivered INSIDE the status result and drained.
+  // Queue two member reports for the leader, then call status as the leader.
+  const teamForStatus = await saveMultiAgentTeam({
+    name: `ma-status-team-${Date.now()}`,
+    description: 'Status queue test',
+    leaderName: 'Boss',
+    leaderDescription: 'Leads',
+    leaderSystemPrompt: 'You are the boss.',
+    members: [
+      { name: 'Alpha', description: 'Member A', systemPrompt: 'You are Alpha.' },
+      { name: 'Beta', description: 'Member B', systemPrompt: 'You are Beta.' },
+    ],
+  });
+  const statusLeaderId = leaderAgentId(teamForStatus.id);
+  const alpha = teamForStatus.members.find((m) => m.name === 'Alpha')!;
+  const beta = teamForStatus.members.find((m) => m.name === 'Beta')!;
+  const statusLeaderCtx = {
+    sessionId: 'test-ma-status-leader',
+    workspace: process.cwd(),
+    visionSupport: true,
+    multiAgent: {
+      teamId: teamForStatus.id,
+      agentId: statusLeaderId,
+      agentRole: 'leader' as const,
+    },
+  };
+  const statusLeaderRef = resolveAgentRef(teamForStatus.id, statusLeaderId)!;
+  for (const [member, text] of [
+    [alpha, 'Alpha finished the report.'],
+    [beta, 'Beta finished the report.'],
+  ] as const) {
+    enqueueForAgent({
+      teamId: teamForStatus.id,
+      to: statusLeaderRef,
+      from: resolveAgentRef(teamForStatus.id, member.id)!,
+      kind: 'report',
+      content: text,
+    });
+  }
+  assert.equal(
+    db.listPendingMultiAgentQueue(teamForStatus.id, statusLeaderId).length,
+    2,
+    'two reports should be queued for the leader'
+  );
+
+  const statusWithQueue = await getTeamMembersStatusTool.execute(
+    { agent_ids: [alpha.id, beta.id] },
+    statusLeaderCtx
+  );
+  assert.equal(statusWithQueue.success, true);
+  assert.equal(statusWithQueue.queued_reports.count, 2);
+  assert.equal(statusWithQueue.queued_reports.received, true);
+  assert.ok(statusWithQueue.queued_reports.content.includes('Alpha finished the report.'));
+  assert.ok(statusWithQueue.queued_reports.content.includes('Beta finished the report.'));
+  assert.equal(
+    db.listPendingMultiAgentQueue(teamForStatus.id, statusLeaderId).length,
+    0,
+    'the queued reports must be drained by the status check'
+  );
+  await deleteMultiAgentTeam(teamForStatus.id);
+
   // 8. send_message_to_team is gated on the agent-to-agent setting.
   await assert.rejects(
     () =>
