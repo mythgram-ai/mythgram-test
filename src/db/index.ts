@@ -94,6 +94,54 @@ export interface TodoItem {
   priority: 'low' | 'medium' | 'high';
 }
 
+export interface AgentTeamRow {
+  id: string;
+  name: string;
+  description: string;
+  /** Optional team-wide logo (leader keeps its own logo separately). */
+  logo: string;
+  logo_file?: string | null;
+  /** Agent-to-agent communication opt-in for this team. */
+  agent_to_agent: number;
+  /** Whether this team is currently the active multi-agent team. */
+  is_active: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentTeamMemberRow {
+  id: string;
+  team_id: string;
+  /** 'leader' | 'member' */
+  role: 'leader' | 'member';
+  name: string;
+  description: string;
+  system_prompt: string;
+  /** Empty means every tool of the main runtime is enabled. */
+  tools: string;
+  logo: string;
+  logo_file?: string | null;
+  /** Ordering inside the team roster (leader is always first). */
+  position: number;
+  /** Live status: 'idle' | 'working' | 'completed' | 'failed' | 'waiting'. */
+  status: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentTeamQueueRow {
+  id: string;
+  team_id: string;
+  sender_member_id: string;
+  sender_name: string;
+  recipient_member_id: string;
+  message: string;
+  /** 'pending' | 'delivered' | 'cancelled' */
+  status: string;
+  created_at: number;
+  updated_at: number;
+}
+
 /**
  * RAM Buffer item for ultra-high-throughput token streaming (>1,000,000 tokens/s capability).
  * Every 2 seconds, buffered chunks and pending message/session updates in RAM are batch-flushed
@@ -305,6 +353,52 @@ class MythgramDatabase {
         cached_models_json TEXT,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS agent_teams (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        logo TEXT NOT NULL DEFAULT '',
+        logo_file TEXT,
+        agent_to_agent INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_team_members (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        system_prompt TEXT NOT NULL DEFAULT '',
+        tools TEXT NOT NULL DEFAULT '[]',
+        logo TEXT NOT NULL DEFAULT '',
+        logo_file TEXT,
+        position INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'idle',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_team_members_team
+        ON agent_team_members(team_id, position, created_at);
+
+      CREATE TABLE IF NOT EXISTS agent_team_queue (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        sender_member_id TEXT NOT NULL DEFAULT '',
+        sender_name TEXT NOT NULL DEFAULT '',
+        recipient_member_id TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_team_queue_team
+        ON agent_team_queue(team_id, status, created_at);
     `);
 
     // Forward-compatible migrations for databases created by earlier versions.
@@ -418,10 +512,15 @@ class MythgramDatabase {
       const session = this.getSession(buf.sessionId);
       const subRun = !session ? this.getSubAgentRun(buf.sessionId) : null;
       const memoryRun = !session && !subRun ? this.getMemoryAgentRun(buf.sessionId) : null;
+      // Team members/leaders stream under their own member id, which is not a session or run.
+      const teamMember =
+        !session && !subRun && !memoryRun ? this.getAgentTeamMember(buf.sessionId) : null;
       const running =
         session?.status === 'running' ||
         subRun?.status === 'running' ||
-        memoryRun?.status === 'running';
+        memoryRun?.status === 'running' ||
+        teamMember?.status === 'working' ||
+        teamMember?.status === 'waiting';
       if (!running) {
         this.ramMessages.delete(msgId);
       }
@@ -961,6 +1060,179 @@ class MythgramDatabase {
 
   public deleteProviderConfig(providerId: string) {
     this.db.prepare(`DELETE FROM provider_configs WHERE provider_id = ?`).run(providerId);
+  }
+
+  // ==================== MULTI-AGENT TEAMS ====================
+
+  public upsertAgentTeam(team: AgentTeamRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO agent_teams (
+        id, name, description, logo, logo_file, agent_to_agent, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        logo = excluded.logo,
+        logo_file = excluded.logo_file,
+        agent_to_agent = excluded.agent_to_agent,
+        is_active = excluded.is_active,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      team.id,
+      team.name,
+      team.description,
+      team.logo ?? '',
+      team.logo_file ?? null,
+      team.agent_to_agent ? 1 : 0,
+      team.is_active ? 1 : 0,
+      team.created_at,
+      team.updated_at
+    );
+  }
+
+  public getAgentTeam(id: string): AgentTeamRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM agent_teams WHERE id = ?`);
+    return (stmt.get(id) as unknown as AgentTeamRow) || null;
+  }
+
+  public listAgentTeams(): AgentTeamRow[] {
+    return this.db
+      .prepare(`SELECT * FROM agent_teams ORDER BY created_at ASC`)
+      .all() as unknown as AgentTeamRow[];
+  }
+
+  public setActiveAgentTeam(teamId: string | null) {
+    this.db.prepare(`UPDATE agent_teams SET is_active = 0`).run();
+    if (teamId) {
+      this.db
+        .prepare(`UPDATE agent_teams SET is_active = 1, updated_at = ? WHERE id = ?`)
+        .run(Date.now(), teamId);
+    }
+  }
+
+  public deleteAgentTeam(id: string) {
+    this.flushRamToSqlite();
+    for (const [msgId, buf] of this.ramMessages.entries()) {
+      const member = this.getAgentTeamMember(buf.sessionId);
+      if (member?.team_id === id) this.ramMessages.delete(msgId);
+    }
+    this.db.prepare(`DELETE FROM messages WHERE session_id IN (SELECT id FROM agent_team_members WHERE team_id = ?)`).run(id);
+    this.db.prepare(`DELETE FROM tool_activities WHERE session_id IN (SELECT id FROM agent_team_members WHERE team_id = ?)`).run(id);
+    this.db.prepare(`DELETE FROM agent_team_queue WHERE team_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM agent_team_members WHERE team_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM agent_teams WHERE id = ?`).run(id);
+  }
+
+  public upsertAgentTeamMember(member: AgentTeamMemberRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO agent_team_members (
+        id, team_id, role, name, description, system_prompt, tools, logo, logo_file,
+        position, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        role = excluded.role,
+        name = excluded.name,
+        description = excluded.description,
+        system_prompt = excluded.system_prompt,
+        tools = excluded.tools,
+        logo = excluded.logo,
+        logo_file = excluded.logo_file,
+        position = excluded.position,
+        status = excluded.status,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      member.id,
+      member.team_id,
+      member.role,
+      member.name,
+      member.description,
+      member.system_prompt,
+      member.tools ?? '[]',
+      member.logo ?? '',
+      member.logo_file ?? null,
+      member.position ?? 0,
+      member.status ?? 'idle',
+      member.created_at,
+      member.updated_at
+    );
+  }
+
+  /** Updates only the transient live status of a team member (idle/working/...). */
+  public setAgentTeamMemberStatus(memberId: string, status: string) {
+    this.db
+      .prepare(`UPDATE agent_team_members SET status = ?, updated_at = ? WHERE id = ?`)
+      .run(status, Date.now(), memberId);
+  }
+
+  public getAgentTeamMember(id: string): AgentTeamMemberRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM agent_team_members WHERE id = ?`);
+    return (stmt.get(id) as unknown as AgentTeamMemberRow) || null;
+  }
+
+  public listAgentTeamMembers(teamId: string): AgentTeamMemberRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM agent_team_members WHERE team_id = ? ORDER BY position ASC, created_at ASC`
+      )
+      .all(teamId) as unknown as AgentTeamMemberRow[];
+  }
+
+  public deleteAgentTeamMember(id: string) {
+    this.flushRamToSqlite();
+    for (const [msgId, buf] of this.ramMessages.entries()) {
+      if (buf.sessionId === id) this.ramMessages.delete(msgId);
+    }
+    this.db.prepare(`DELETE FROM messages WHERE session_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM tool_activities WHERE session_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM agent_team_queue WHERE sender_member_id = ? OR recipient_member_id = ?`).run(id, id);
+    this.db.prepare(`DELETE FROM agent_team_members WHERE id = ?`).run(id);
+  }
+
+  // -------- Leader message queue --------
+
+  public enqueueAgentTeamMessage(entry: AgentTeamQueueRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO agent_team_queue (
+        id, team_id, sender_member_id, sender_name, recipient_member_id, message, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(
+      entry.id,
+      entry.team_id,
+      entry.sender_member_id,
+      entry.sender_name,
+      entry.recipient_member_id,
+      entry.message,
+      entry.status,
+      entry.created_at,
+      entry.updated_at
+    );
+  }
+
+  public listPendingAgentTeamQueue(teamId: string, recipientId?: string): AgentTeamQueueRow[] {
+    if (recipientId) {
+      return this.db
+        .prepare(
+          `SELECT * FROM agent_team_queue WHERE team_id = ? AND recipient_member_id = ? AND status = 'pending' ORDER BY created_at ASC`
+        )
+        .all(teamId, recipientId) as unknown as AgentTeamQueueRow[];
+    }
+    return this.db
+      .prepare(
+        `SELECT * FROM agent_team_queue WHERE team_id = ? AND status = 'pending' ORDER BY created_at ASC`
+      )
+      .all(teamId) as unknown as AgentTeamQueueRow[];
+  }
+
+  public markAgentTeamQueueDelivered(ids: string[]) {
+    if (!ids || ids.length === 0) return;
+    const stmt = this.db.prepare(
+      `UPDATE agent_team_queue SET status = 'delivered', updated_at = ? WHERE id = ?`
+    );
+    const now = Date.now();
+    for (const id of ids) stmt.run(now, id);
   }
 }
 

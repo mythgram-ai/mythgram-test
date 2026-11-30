@@ -205,6 +205,30 @@ import {
   getPausedTargetsForSession,
   prepareManagedAgentContext,
 } from './context/index.js';
+import {
+  listTeams,
+  getTeam,
+  getActiveTeam,
+  setActiveTeam,
+  createTeam,
+  updateTeam,
+  deleteTeam,
+  createTeamAgent,
+  updateTeamAgent,
+  deleteTeamAgent,
+  getTeamAgentLogo,
+  ensureMultiAgentStore,
+  isAgentToAgentEnabledGlobally,
+  setAgentToAgentEnabledGlobally,
+  multiAgentEvents,
+  runLeaderFromUser,
+  startAgentFromUser,
+  abortLeaderRun,
+  abortMemberRun,
+  abortTeamAgent,
+  getRunningAgentIdsForTeam,
+  getMultiAgentToolNames,
+} from './multi-agent/index.js';
 
 // Initialize .mythgram datadir and stores immediately on startup
 initDataDir();
@@ -219,11 +243,21 @@ void ensureMcpStore();
 void ensureTtsStore();
 void ensureCronStore();
 void ensureProfilesStore();
+void ensureMultiAgentStore();
 void initializeMcp();
 void refreshConnectorToolCache();
 void startCronEngine().catch((err) => {
   console.error('[Cron] Failed to start automation engine:', err);
 });
+
+// Re-set any team agent left "working" by a previous process (a stream cannot resume).
+for (const team of db.listAgentTeams()) {
+  for (const member of db.listAgentTeamMembers(team.id)) {
+    if (member.status === 'working' || member.status === 'waiting') {
+      db.setAgentTeamMemberStatus(member.id, 'idle');
+    }
+  }
+}
 
 // A restart cannot resume an in-flight LLM stream: mark stale runs aborted, then re-arm
 // any persisted memory-agent countdowns.
@@ -1043,6 +1077,338 @@ app.get('/api/custom-agents/:id/logo', async (c) => {
     'Cache-Control': 'public, max-age=86400',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+});
+
+// ==================== MULTI-AGENT TEAMS (.mythgram/multi-agent) ====================
+// Teams are first-class agents (NOT sub-agents): leader & members share the full main
+// runtime, the user's active LLM provider, and only the context agent (no memory agent).
+
+function multiAgentToolCatalog() {
+  return getOpenAIToolsList(true).map((def) => ({
+    name: def.function.name,
+    description: def.function.description || '',
+  }));
+}
+
+app.get('/api/multi-agent/settings', (c) => {
+  return c.json({
+    ok: true,
+    agentToAgentEnabled: isAgentToAgentEnabledGlobally(),
+  });
+});
+
+app.post('/api/multi-agent/settings', async (c) => {
+  const body = await c.req.json();
+  if (body.agentToAgentEnabled !== undefined) {
+    setAgentToAgentEnabledGlobally(Boolean(body.agentToAgentEnabled));
+  }
+  return c.json({ ok: true, agentToAgentEnabled: isAgentToAgentEnabledGlobally() });
+});
+
+app.get('/api/multi-agent/tools', (c) => {
+  return c.json({
+    ok: true,
+    tools: multiAgentToolCatalog(),
+    leaderTools: getMultiAgentToolNames('leader', '', false),
+    memberTools: getMultiAgentToolNames('member', '', false),
+  });
+});
+
+app.get('/api/multi-agent/teams', (c) => {
+  const running = new Set<string>();
+  const teams = listTeams().map((team) => {
+    for (const id of getRunningAgentIdsForTeam(team.id)) running.add(id);
+    return team;
+  });
+  const active = teams.find((t) => t.is_active) || null;
+  return c.json({
+    ok: true,
+    teams,
+    activeTeamId: active?.id || null,
+    runningAgentIds: Array.from(running),
+    agentToAgentEnabled: isAgentToAgentEnabledGlobally(),
+    tools: multiAgentToolCatalog(),
+  });
+});
+
+app.get('/api/multi-agent/teams/:id', (c) => {
+  const teamId = c.req.param('id');
+  const team = getTeam(teamId);
+  if (!team) return c.json({ ok: false, error: 'Team not found' }, 404);
+  return c.json({
+    ok: true,
+    team,
+    runningAgentIds: getRunningAgentIdsForTeam(teamId),
+  });
+});
+
+app.post('/api/multi-agent/teams', async (c) => {
+  try {
+    const body = await c.req.json();
+    const team = await createTeam({
+      name: String(body.name || ''),
+      description: String(body.description || ''),
+      logoDataUrl:
+        typeof body.logoDataUrl === 'string' && body.logoDataUrl.trim()
+          ? body.logoDataUrl
+          : undefined,
+      agentToAgent: Boolean(body.agentToAgent),
+    });
+    // Optionally create the leader inline.
+    if (body.leader && typeof body.leader === 'object') {
+      await createTeamAgent(team.id, 'leader', {
+        name: String(body.leader.name || 'Team Leader'),
+        description: String(body.leader.description || ''),
+        system_prompt: String(body.leader.systemPrompt || body.leader.system_prompt || ''),
+        tools: Array.isArray(body.leader.tools) ? body.leader.tools.map(String) : undefined,
+        logo_data_url:
+          typeof body.leader.logoDataUrl === 'string' && body.leader.logoDataUrl.trim()
+            ? body.leader.logoDataUrl
+            : undefined,
+      });
+    }
+    // Optionally create members inline.
+    if (Array.isArray(body.members)) {
+      for (const m of body.members) {
+        if (!m || typeof m !== 'object') continue;
+        if (!String(m.name || '').trim() || !String(m.systemPrompt || m.system_prompt || '').trim()) {
+          continue;
+        }
+        await createTeamAgent(team.id, 'member', {
+          name: String(m.name || ''),
+          description: String(m.description || ''),
+          system_prompt: String(m.systemPrompt || m.system_prompt || ''),
+          tools: Array.isArray(m.tools) ? m.tools.map(String) : undefined,
+          logo_data_url:
+            typeof m.logoDataUrl === 'string' && m.logoDataUrl.trim()
+              ? m.logoDataUrl
+              : undefined,
+        });
+      }
+    }
+    const full = getTeam(team.id);
+    return c.json({ ok: true, team: full, teams: listTeams() });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to create team' }, 400);
+  }
+});
+
+app.patch('/api/multi-agent/teams/:id', async (c) => {
+  try {
+    const teamId = c.req.param('id');
+    const body = await c.req.json();
+    const team = await updateTeam(teamId, {
+      name: body.name !== undefined ? String(body.name) : undefined,
+      description: body.description !== undefined ? String(body.description) : undefined,
+      logoDataUrl:
+        typeof body.logoDataUrl === 'string' && body.logoDataUrl.trim()
+          ? body.logoDataUrl
+          : undefined,
+      useDefaultLogo: Boolean(body.useDefaultLogo),
+      agentToAgent:
+        body.agentToAgent !== undefined ? Boolean(body.agentToAgent) : undefined,
+    });
+    return c.json({ ok: true, team, teams: listTeams() });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to update team' }, 400);
+  }
+});
+
+app.delete('/api/multi-agent/teams/:id', async (c) => {
+  const teamId = c.req.param('id');
+  const team = getTeam(teamId);
+  if (team) {
+    for (const agent of [team.leader, ...team.members].filter(Boolean) as any[]) {
+      abortTeamAgent(agent.id);
+    }
+  }
+  const ok = await deleteTeam(teamId);
+  return c.json({ ok, teams: listTeams() });
+});
+
+app.post('/api/multi-agent/teams/:id/activate', (c) => {
+  const teamId = c.req.param('id');
+  if (!getTeam(teamId)) return c.json({ ok: false, error: 'Team not found' }, 404);
+  setActiveTeam(teamId);
+  return c.json({ ok: true, activeTeamId: teamId, teams: listTeams() });
+});
+
+app.post('/api/multi-agent/teams/:id/deactivate', (c) => {
+  setActiveTeam(null);
+  return c.json({ ok: true, activeTeamId: null, teams: listTeams() });
+});
+
+// ----- Members -----
+app.post('/api/multi-agent/teams/:id/members', async (c) => {
+  try {
+    const teamId = c.req.param('id');
+    const body = await c.req.json();
+    const role = body.role === 'leader' ? 'leader' : 'member';
+    const agent = await createTeamAgent(teamId, role, {
+      name: String(body.name || ''),
+      description: String(body.description || ''),
+      system_prompt: String(body.systemPrompt || body.system_prompt || ''),
+      tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined,
+      logo_data_url:
+        typeof body.logoDataUrl === 'string' && body.logoDataUrl.trim()
+          ? body.logoDataUrl
+          : undefined,
+    });
+    return c.json({ ok: true, agent, team: getTeam(teamId) });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to create member' }, 400);
+  }
+});
+
+app.patch('/api/multi-agent/members/:memberId', async (c) => {
+  try {
+    const memberId = c.req.param('memberId');
+    const body = await c.req.json();
+    const agent = await updateTeamAgent(memberId, {
+      name: body.name !== undefined ? String(body.name) : undefined,
+      description: body.description !== undefined ? String(body.description) : undefined,
+      system_prompt:
+        body.systemPrompt !== undefined
+          ? String(body.systemPrompt)
+          : body.system_prompt !== undefined
+          ? String(body.system_prompt)
+          : undefined,
+      tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined,
+      logo_data_url:
+        typeof body.logoDataUrl === 'string' && body.logoDataUrl.trim()
+          ? body.logoDataUrl
+          : undefined,
+      useDefaultLogo: Boolean(body.useDefaultLogo),
+    });
+    return c.json({ ok: true, agent, team: getTeam(agent.team_id) });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to update member' }, 400);
+  }
+});
+
+app.delete('/api/multi-agent/members/:memberId', async (c) => {
+  try {
+    const memberId = c.req.param('memberId');
+    abortTeamAgent(memberId);
+    const ok = await deleteTeamAgent(memberId);
+    return c.json({ ok });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to delete member' }, 400);
+  }
+});
+
+app.get('/api/multi-agent/members/:memberId/logo', async (c) => {
+  const logo = await getTeamAgentLogo(c.req.param('memberId'));
+  if (!logo) return c.json({ ok: false, error: 'Logo not found' }, 404);
+  return c.body(logo.buffer as any, 200, {
+    'Content-Type': logo.contentType,
+    'Cache-Control': 'public, max-age=86400',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+});
+
+// ----- Conversations -----
+app.get('/api/multi-agent/members/:memberId/messages', (c) => {
+  const memberId = c.req.param('memberId');
+  const messages = db.getSessionMessages(memberId);
+  const activities = db.getSessionToolActivities(memberId);
+  return c.json({ ok: true, messages, activities });
+});
+
+// POST a user message to a specific agent (leader or member) in the team.
+app.post('/api/multi-agent/teams/:id/agents/:agentId/prompt', async (c) => {
+  try {
+    const teamId = c.req.param('id');
+    const agentId = c.req.param('agentId');
+    const body = await c.req.json();
+    const message = String(body.message || body.prompt || '').trim();
+    if (!message) return c.json({ ok: false, error: 'Message is required' }, 400);
+
+    const team = getTeam(teamId);
+    if (!team) return c.json({ ok: false, error: 'Team not found' }, 404);
+
+    setImmediate(() => {
+      startAgentFromUser({
+        teamId,
+        agentId,
+        message,
+        workspace: body.workspace || getDefaultWorkspace(),
+      }).catch((err) => {
+        console.error(`[MultiAgent] Prompt error for ${agentId}:`, err);
+      });
+    });
+
+    return c.json({ ok: true });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to send message' }, 400);
+  }
+});
+
+app.post('/api/multi-agent/teams/:id/agents/:agentId/abort', (c) => {
+  const teamId = c.req.param('id');
+  const agentId = c.req.param('agentId');
+  const team = getTeam(teamId);
+  if (!team) return c.json({ ok: false, error: 'Team not found' }, 404);
+  const aborted =
+    team.leader?.id === agentId ? abortLeaderRun(teamId) : abortMemberRun(teamId, agentId);
+  return c.json({ ok: true, aborted });
+});
+
+// Live SSE stream for the whole team. Replays every agent's conversation, then streams
+// all team events. The UI routes each event to the matching agent card by `targetId`.
+app.get('/api/multi-agent/teams/:id/stream', (c) => {
+  const teamId = c.req.param('id');
+
+  return streamSSE(c, async (stream) => {
+    const team = getTeam(teamId);
+    const agents = team ? [team.leader, ...team.members].filter(Boolean) as any[] : [];
+    const snapshots = agents.map((agent) => ({
+      agentId: agent.id,
+      role: agent.role,
+      name: agent.name,
+      status: agent.status,
+      messages: db.getSessionMessages(agent.id),
+      activities: db.getSessionToolActivities(agent.id),
+    }));
+
+    await stream.writeSSE({
+      event: 'replay_snapshot',
+      data: JSON.stringify({
+        team,
+        runningAgentIds: getRunningAgentIdsForTeam(teamId),
+        agents: snapshots,
+      }),
+    });
+
+    let closed = false;
+    const unsubscribe = multiAgentEvents.subscribeTeam(teamId, (evt) => {
+      if (closed) return;
+      stream
+        .writeSSE({ event: evt.type, data: JSON.stringify(evt) })
+        .catch(() => {
+          closed = true;
+        });
+    });
+
+    stream.onAbort(() => {
+      closed = true;
+      unsubscribe();
+    });
+
+    while (!closed) {
+      await stream.sleep(15000);
+      if (closed) break;
+      try {
+        await stream.writeSSE({ event: 'ping', data: JSON.stringify({ t: Date.now() }) });
+      } catch {
+        closed = true;
+        break;
+      }
+    }
+
+    unsubscribe();
   });
 });
 

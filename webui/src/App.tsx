@@ -24,6 +24,7 @@ import {
   CalendarClock,
   History,
   ChevronUp,
+  Network,
 } from 'lucide-react';
 import { HomePage } from './pages/HomePage';
 import type { ProviderState } from './components/SettingsModal';
@@ -43,6 +44,9 @@ const SubAgentsPage = lazy(() =>
 );
 const CustomAgentsPage = lazy(() =>
   import('./pages/CustomAgentsPage').then((m) => ({ default: m.CustomAgentsPage }))
+);
+const MultiAgentTeamsPage = lazy(() =>
+  import('./pages/MultiAgentTeamsPage').then((m) => ({ default: m.MultiAgentTeamsPage }))
 );
 const SkillsPage = lazy(() =>
   import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage }))
@@ -104,6 +108,9 @@ const preloadSubAgentsPage = () => {
 const preloadCustomAgentsPage = () => {
   void import('./pages/CustomAgentsPage');
 };
+const preloadMultiAgentTeamsPage = () => {
+  void import('./pages/MultiAgentTeamsPage');
+};
 const preloadSkillsPage = () => {
   void import('./pages/SkillsPage');
 };
@@ -147,6 +154,7 @@ type ActivePageType =
   | 'artifacts'
   | 'subagents'
   | 'customagents'
+  | 'multiagents'
   | 'skills'
   | 'memory'
   | 'knowledge'
@@ -189,6 +197,8 @@ function parsePageFromLocation(loc: Location): ActivePageType {
   if (loc.pathname.startsWith('/artifacts')) return 'artifacts';
   if (loc.pathname.startsWith('/sub-agents')) return 'subagents';
   if (loc.pathname.startsWith('/custom-agents')) return 'customagents';
+  if (loc.pathname.startsWith('/multi-agent') || loc.pathname.startsWith('/multi-agents'))
+    return 'multiagents';
   if (loc.pathname.startsWith('/skills')) return 'skills';
   if (loc.pathname.startsWith('/memory')) return 'memory';
   if (loc.pathname.startsWith('/knowledge')) return 'knowledge';
@@ -567,6 +577,17 @@ export const App: React.FC = () => {
       );
     }
 
+    if (activePage === 'multiagents') {
+      return (
+        <Suspense fallback={<PageSkeleton />}>
+          <MultiAgentTeamsPage
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+          />
+        </Suspense>
+      );
+    }
+
     if (activePage === 'skills') {
       return (
         <Suspense fallback={<PageSkeleton />}>
@@ -851,6 +872,17 @@ export const App: React.FC = () => {
           >
             <Sparkles size={14} style={{ flexShrink: 0 }} />
             <span className="nav-label">Custom Agents</span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-link ${activePage === 'multiagents' ? 'is-active' : ''}`}
+            title="Multi-Agent Teams"
+            onPointerEnter={preloadMultiAgentTeamsPage}
+            onClick={() => navigateToPage('multiagents', '/multi-agent')}
+          >
+            <Network size={14} style={{ flexShrink: 0 }} />
+            <span className="nav-label">Multi-Agent</span>
           </button>
 
           <button

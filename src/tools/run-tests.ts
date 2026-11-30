@@ -27,6 +27,7 @@ import { testCreateCheckpointTool } from './create_checkpoint/create_checkpoint.
 import { testListCheckpointsTool } from './list_checkpoints/list_checkpoints.test.js';
 import { testRestoreCheckpointTool } from './restore_checkpoint/restore_checkpoint.test.js';
 import { testScheduleTools } from './schedule/schedule.test.js';
+import { testMultiAgentTools } from '../multi-agent/tools/multi-agent-tools.test.js';
 import { testCheckpointSystem } from '../checkpoint/checkpoint.test.js';
 import { testMemorySystem } from '../memory/memory.test.js';
 import { testMemoryAgentSystem } from '../memory/agent/memory-agent.test.js';
@@ -334,6 +335,7 @@ async function runAll() {
   await testListCheckpointsTool();
   await testRestoreCheckpointTool();
   await testScheduleTools();
+  await testMultiAgentTools();
   await testCheckpointSystem();
   await testAcpServer();
   await testAcpPromptTurn();
