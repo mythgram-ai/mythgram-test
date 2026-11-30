@@ -8,11 +8,16 @@ import {
   MultiAgentThreadRow,
 } from '../db/index.js';
 import { getProviderRuntimeCredentials } from '../providers/index.js';
-import {
-  getOpenAIToolsList,
-  executeNativeTool,
-  getAllNativeToolNames,
-} from '../tools/index.js';
+// NOTE: `../tools/index.js` must be imported lazily inside the run loop. It imports the
+// multi-agent tool registry, which imports this engine, so a static import here would create
+// a circular module graph (`tools/index` -> `registry` -> `engine` -> `tools/index`) and
+// leave `ALL_MULTI_AGENT_TOOLS` uninitialised for direct tool imports.
+type ToolsModule = typeof import('../tools/index.js');
+let toolsModulePromise: Promise<ToolsModule> | null = null;
+function loadToolsModule(): Promise<ToolsModule> {
+  if (!toolsModulePromise) toolsModulePromise = import('../tools/index.js');
+  return toolsModulePromise;
+}
 import { agentEvents, streamChatCompletionWithRetry } from '../agents/agent.js';
 import { prepareManagedAgentContext } from '../context/index.js';
 import { leaderAgentId, getMultiAgentSettings } from './index.js';
@@ -535,7 +540,8 @@ async function runAgentLoop(params: StartAgentRunParams): Promise<void> {
   const modelId = db.getSetting('active_model', 'openai') || 'openai';
   const reasoningEffort = db.getSetting('reasoning_effort', 'default');
 
-  const baseToolNames = getAllNativeToolNames();
+  const toolsModule = await loadToolsModule();
+  const baseToolNames = toolsModule.getAllNativeToolNames();
   const tools =
     agent.role === 'leader'
       ? getLeaderToolNames(baseToolNames)
@@ -619,7 +625,7 @@ async function runAgentLoop(params: StartAgentRunParams): Promise<void> {
         timestamp: Date.now(),
       });
 
-      const toolsList = getOpenAIToolsList(true, tools);
+      const toolsList = toolsModule.getOpenAIToolsList(true, tools);
       const assistantMsgId = generateId('mamsg');
       db.createOrUpdateRamMessage({
         id: assistantMsgId,
@@ -806,10 +812,11 @@ async function executeNativeToolCall(
     timestamp: startedAt,
   });
 
+  const toolsModuleForCall = await loadToolsModule();
   let toolOutput: any;
   let status: 'completed' | 'error' = 'completed';
   try {
-    toolOutput = await executeNativeTool(toolName, parsedArgs, {
+    toolOutput = await toolsModuleForCall.executeNativeTool(toolName, parsedArgs, {
       sessionId: thread.id,
       toolCallId: callId,
       activityId,

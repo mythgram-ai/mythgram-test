@@ -130,23 +130,37 @@ export const ALL_TOOLS: MythgramTool<any>[] = [
   scheduleDeleteTool,
 ];
 
-/** Multi-agent team tools, registered in the same native tool registry. */
-export const MULTI_AGENT_TOOLS: MythgramTool<any>[] = ALL_MULTI_AGENT_TOOLS;
+/**
+ * Multi-agent team tools, registered in the same native tool registry.
+ *
+ * Declared as a function (not a top-level const) so importing `ALL_MULTI_AGENT_TOOLS` from the
+ * registry stays live even when the module graph is entered through a multi-agent tool first —
+ * `tools/index` -> `registry` -> `engine` -> `tools/index` is circular.
+ */
+export function getMultiAgentTools(): MythgramTool<any>[] {
+  return ALL_MULTI_AGENT_TOOLS;
+}
 
-const NATIVE_TOOLS_MAP = new Map<string, MythgramTool<any>>(
-  [...ALL_TOOLS, ...MULTI_AGENT_TOOLS].map((t) => [t.name, t])
-);
+/** Backwards-compatible accessor for the multi-agent tool list. */
+export { ALL_MULTI_AGENT_TOOLS as MULTI_AGENT_TOOLS };
 
-/** Names of every native tool the user has (used to build multi-agent toolsets). */
 export function getAllNativeToolNames(): string[] {
-  return [...ALL_TOOLS, ...MULTI_AGENT_TOOLS].map((t) => t.name);
+  return [...ALL_TOOLS, ...ALL_MULTI_AGENT_TOOLS].map((t) => t.name);
 }
 
 export const TOOLS_MAP = new Map<string, MythgramTool<any>>(
   ALL_TOOLS.map((t) => [t.name, t])
 );
 
-export const ALL_NATIVE_TOOLS_MAP = NATIVE_TOOLS_MAP;
+/**
+ * Lazy lookup so touching this map (e.g. through `executeNativeTool`) never forces the
+ * multi-agent tool modules to finish initialising during a circular import.
+ */
+export function getAllNativeToolsMap(): Map<string, MythgramTool<any>> {
+  return new Map<string, MythgramTool<any>>(
+    [...ALL_TOOLS, ...ALL_MULTI_AGENT_TOOLS].map((t) => [t.name, t])
+  );
+}
 
 export { MULTI_AGENT_TOOL_NAME_SET };
 
@@ -169,7 +183,7 @@ export function getOpenAIToolsList(
   const allowed =
     allowedToolNames && allowedToolNames.length > 0 ? new Set(allowedToolNames) : null;
   const nativeSource = allowed
-    ? [...ALL_TOOLS, ...MULTI_AGENT_TOOLS].filter((t) => allowed.has(t.name))
+    ? [...ALL_TOOLS, ...ALL_MULTI_AGENT_TOOLS].filter((t) => allowed.has(t.name))
     : ALL_TOOLS;
   const native = nativeSource.map((t) => toOpenAIToolDefinition(t));
   const mcp = getMcpOpenAIToolDefinitions().filter(
@@ -239,7 +253,7 @@ export async function executeNativeTool(
     }
     return await executeConnectorTool(toolName, rawArgs || {});
   }
-  const tool = ALL_NATIVE_TOOLS_MAP.get(toolName);
+  const tool = getAllNativeToolsMap().get(toolName);
   if (!tool) {
     throw new Error(`Unknown native tool: ${toolName}`);
   }
