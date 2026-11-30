@@ -2,8 +2,21 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import path from 'node:path';
 
+export interface MultiAgentToolHandlers {
+  handOffToMember: (args: {
+    member_name: string;
+    task: string;
+    wait_for_output?: boolean;
+  }) => Promise<any>;
+  handOffToLeader: (args: { task: string; wait_for_output?: boolean }) => Promise<any>;
+  listTeamMembers: () => Promise<any>;
+  readMemberOutput: (args: { run_id: string }) => Promise<any>;
+}
+
 export interface ToolContext {
   sessionId: string;
+  /** Present only when a multi-agent leader/member runs the tool. */
+  multiAgent?: MultiAgentToolHandlers;
   toolCallId?: string;
   activityId?: string;
   workspace: string;

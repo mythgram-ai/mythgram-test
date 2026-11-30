@@ -7,6 +7,7 @@ import { getProviderRuntimeCredentials } from '../../providers/index.js';
 import { getOpenAIToolsList, executeNativeTool } from '../../tools/index.js';
 import { agentEvents, streamChatCompletionWithRetry } from '../../agents/agent.js';
 import { ensureMemoryStore, listMemoryEntries } from '../index.js';
+import { isMultiAgentSession } from '../../multi-agent/store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -270,6 +271,8 @@ function armTimer(sessionId: string, delayMs: number) {
  */
 export function noteUserInput(sessionId: string): void {
   if (!sessionId) return;
+  // Multi-agent team chats only use the context agent — never the Memory Agent.
+  if (isMultiAgentSession(sessionId)) return;
   db.setSetting(lastInputKey(sessionId), String(Date.now()));
   db.setSetting(pendingKey(sessionId), '1');
   const settings = getMemoryAgentSettings();
@@ -292,6 +295,7 @@ export function stopMemoryAgentTiming(sessionId: string): MemoryAgentTiming {
 }
 
 async function handleTimer(sessionId: string) {
+  if (isMultiAgentSession(sessionId)) return;
   // A queued timer must never wake a chat that has already been deleted.
   if (!db.getSession(sessionId)) {
     clearTimer(sessionId);
@@ -429,6 +433,16 @@ function viewRun(run: MemoryAgentRunRow) {
 }
 
 export function getMemoryAgentSessionView(sessionId: string) {
+  if (isMultiAgentSession(sessionId)) {
+    // Team chats never run the Memory Agent; report it as absent instead of a countdown.
+    return {
+      settings: getMemoryAgentSettings(),
+      timing: null,
+      running: false,
+      runs: [],
+      disabledReason: 'multi_agent',
+    };
+  }
   return {
     settings: getMemoryAgentSettings(),
     timing: getMemoryAgentTiming(sessionId),
@@ -597,6 +611,9 @@ export async function runMemoryAgentForSession(
   const settings = getMemoryAgentSettings();
   if (trigger === 'timer' && !settings.enabled) return null;
 
+  if (isMultiAgentSession(sessionId)) {
+    throw new Error('The Memory Agent is not available for multi-agent team chats.');
+  }
   const session = db.getSession(sessionId);
   if (!session) return null;
 

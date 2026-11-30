@@ -55,6 +55,7 @@ import { scheduleListTool } from './schedule/schedule_list.js';
 import { scheduleGetTool } from './schedule/schedule_get.js';
 import { scheduleRunNowTool } from './schedule/schedule_run_now.js';
 import { scheduleDeleteTool } from './schedule/schedule_delete.js';
+import { MULTI_AGENT_TEAM_TOOLS } from './team-handoff/team_handoff.js';
 import {
   executeMcpTool,
   getMcpOpenAIToolDefinitions,
@@ -130,6 +131,12 @@ export const TOOLS_MAP = new Map<string, MythgramTool<any>>(
   ALL_TOOLS.map((t) => [t.name, t])
 );
 
+// Multi-agent team hand-off tools are never exposed to the default main agent or to
+// sub-agents; only a multi-agent leader/member run gets them injected.
+export const MULTI_AGENT_TOOLS_MAP = new Map<string, MythgramTool<any>>(
+  MULTI_AGENT_TEAM_TOOLS.map((t) => [t.name, t])
+);
+
 export const SUB_AGENT_ALLOWED_TOOLS: MythgramTool<any>[] = ALL_TOOLS.filter(
   (t) => !RESTRICTED_SUB_AGENT_TOOLS.has(t.name)
 );
@@ -144,20 +151,27 @@ export const SUB_AGENT_ALLOWED_TOOLS: MythgramTool<any>[] = ALL_TOOLS.filter(
  */
 export function getOpenAIToolsList(
   _visionSupport: boolean = true,
-  allowedToolNames?: string[]
+  allowedToolNames?: string[],
+  options?: { teamTools?: boolean }
 ) {
   const allowed =
     allowedToolNames && allowedToolNames.length > 0 ? new Set(allowedToolNames) : null;
   const native = (allowed ? ALL_TOOLS.filter((t) => allowed.has(t.name)) : ALL_TOOLS).map(
     (t) => toOpenAIToolDefinition(t)
   );
+  const teamTools = options?.teamTools
+    ? (allowed
+        ? MULTI_AGENT_TEAM_TOOLS.filter((t) => allowed.has(t.name))
+        : MULTI_AGENT_TEAM_TOOLS
+      ).map((t) => toOpenAIToolDefinition(t))
+    : [];
   const mcp = getMcpOpenAIToolDefinitions().filter(
     (def) => !allowed || allowed.has(def.function.name)
   );
   const connectors = getConnectorToolDefinitionsSync().filter(
     (def) => !allowed || allowed.has(def.function.name)
   );
-  return [...native, ...mcp, ...connectors];
+  return [...native, ...teamTools, ...mcp, ...connectors];
 }
 
 /**
@@ -209,9 +223,12 @@ export async function executeNativeTool(
     }
     return await executeConnectorTool(toolName, rawArgs || {});
   }
-  const tool = TOOLS_MAP.get(toolName);
+  const tool = TOOLS_MAP.get(toolName) || MULTI_AGENT_TOOLS_MAP.get(toolName);
   if (!tool) {
     throw new Error(`Unknown native tool: ${toolName}`);
+  }
+  if (MULTI_AGENT_TOOLS_MAP.has(toolName) && !context.multiAgent) {
+    throw new Error(`Tool "${toolName}" is only available inside a multi-agent team.`);
   }
   const parsedArgs = tool.schema.parse(rawArgs);
   return await tool.execute(parsedArgs, context);

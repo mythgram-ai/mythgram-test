@@ -56,6 +56,25 @@ import {
   getCustomAgentLogo,
 } from './custom-agents/index.js';
 import {
+  ensureMultiAgentStore,
+  listMultiAgentTeams,
+  getMultiAgentTeam,
+  createOrUpdateMultiAgentTeam,
+  deleteMultiAgentTeam,
+  setActiveMultiAgentTeam,
+  getActiveMultiAgentTeamId,
+  getMultiAgentTeamLogo,
+  getMultiAgentPersonaLogo,
+  listMultiAgentChatSessions,
+  createMultiAgentChatSession,
+  getMultiAgentSessionSnapshot,
+  submitMultiAgentPrompt,
+  abortMultiAgentSession,
+  abortMultiAgentMemberStreams,
+  getTeamForSession,
+  memberStreamId,
+} from './multi-agent/index.js';
+import {
   listSkills,
   getSkillDetail,
   createOrUpdateManualSkill,
@@ -211,6 +230,7 @@ initDataDir();
 void ensureArtifactsStore();
 void ensureSubAgentsStore();
 void ensureCustomAgentsStore();
+void ensureMultiAgentStore();
 void ensureSkillsStore();
 void ensureCheckpointStore();
 void ensureMemoryStore();
@@ -1747,6 +1767,16 @@ app.post('/api/sessions/:id/memory-agent/run', (c) => {
       400
     );
   }
+  if (getMemoryAgentSessionView(id).disabledReason === 'multi_agent') {
+    return c.json(
+      {
+        ok: false,
+        error:
+          'Multi-agent team chats use only the context agent; the Memory Agent is not available for them.',
+      },
+      400
+    );
+  }
   if (getMemoryAgentSessionView(id).running) {
     return c.json(
       { ok: false, error: 'A memory build is already running for this session.' },
@@ -2170,6 +2200,9 @@ app.delete('/api/sessions/:id', (c) => {
   const wasRunning =
     timing.running || db.listMemoryAgentRuns(id, 1000).some((run) => run.status === 'running');
   abortSessionRun(id);
+  // Team chats own leader + member streams; stop the whole team before deleting.
+  void abortMultiAgentSession(id);
+  void abortMultiAgentMemberStreams(id);
   stopMemoryAgentForSession(id);
   db.deleteSession(id);
   return c.json({
@@ -2293,6 +2326,271 @@ app.get('/api/sessions/:id/stream', (c) => {
     }
 
     unsubscribe();
+  });
+});
+
+// ==================== MULTI-AGENT TEAMS (src/multi-agent) ====================
+// Teams are persisted in SQLite (`multi_agent_teams`) with unlimited leader/member
+// personas, optional logos, and an optional pinned context method. The leader and
+// every member run on the full main-agent runtime (all tools, same provider).
+
+app.get('/api/multi-agent/teams', async (c) => {
+  const teams = await listMultiAgentTeams();
+  return c.json({
+    ok: true,
+    teams,
+    activeTeamId: getActiveMultiAgentTeamId() || null,
+  });
+});
+
+app.get('/api/multi-agent/teams/:id', async (c) => {
+  const team = await getMultiAgentTeam(c.req.param('id'));
+  if (!team) return c.json({ ok: false, error: 'Multi-agent team not found.' }, 404);
+  return c.json({ ok: true, team });
+});
+
+app.post('/api/multi-agent/teams', async (c) => {
+  try {
+    const body = await c.req.json();
+    const readPersona = (raw: any) => ({
+      id: raw?.id ? String(raw.id) : undefined,
+      name: String(raw?.name || ''),
+      description: String(raw?.description || ''),
+      systemPrompt: String(raw?.systemPrompt || raw?.system_prompt || ''),
+      logoDataUrl:
+        typeof raw?.logoDataUrl === 'string' && raw.logoDataUrl.trim()
+          ? raw.logoDataUrl
+          : undefined,
+      removeLogo: Boolean(raw?.removeLogo),
+      tools: Array.isArray(raw?.tools) ? raw.tools.map(String) : undefined,
+    });
+    const team = await createOrUpdateMultiAgentTeam({
+      id: body.id ? String(body.id) : undefined,
+      name: String(body.name || ''),
+      description: String(body.description || ''),
+      logoDataUrl:
+        typeof body.logoDataUrl === 'string' && body.logoDataUrl.trim()
+          ? body.logoDataUrl
+          : undefined,
+      removeLogo: Boolean(body.removeLogo),
+      leader: readPersona(body.leader),
+      members: Array.isArray(body.members) ? body.members.map(readPersona) : [],
+      contextMode:
+        body.contextMode === undefined ? undefined : (body.contextMode as any),
+    });
+    const teams = await listMultiAgentTeams();
+    return c.json({
+      ok: true,
+      team: teams.find((t) => t.id === team.id) || team,
+      teams,
+      activeTeamId: getActiveMultiAgentTeamId() || null,
+    });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to save multi-agent team.' },
+      400
+    );
+  }
+});
+
+app.post('/api/multi-agent/teams/:id/activate', async (c) => {
+  try {
+    const activeTeamId = await setActiveMultiAgentTeam(c.req.param('id'));
+    return c.json({ ok: true, activeTeamId });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to activate team.' }, 400);
+  }
+});
+
+app.post('/api/multi-agent/deactivate', async (c) => {
+  await setActiveMultiAgentTeam(null);
+  return c.json({ ok: true, activeTeamId: null });
+});
+
+app.delete('/api/multi-agent/teams/:id', async (c) => {
+  const res = await deleteMultiAgentTeam(c.req.param('id'));
+  if (!res.deleted) {
+    return c.json({ ok: false, error: res.reason || 'Cannot delete team.' }, 400);
+  }
+  return c.json({
+    ok: true,
+    teams: await listMultiAgentTeams(),
+    activeTeamId: getActiveMultiAgentTeamId() || null,
+  });
+});
+
+app.get('/api/multi-agent/teams/:id/logo', async (c) => {
+  const logo = await getMultiAgentTeamLogo(c.req.param('id'));
+  if (!logo) return c.json({ ok: false, error: 'Logo not found' }, 404);
+  return c.body(logo.buffer as any, 200, {
+    'Content-Type': logo.contentType,
+    'Cache-Control': 'public, max-age=86400',
+    'X-Content-Type-Options': 'nosniff',
+  });
+});
+
+app.get('/api/multi-agent/teams/:id/personas/:personaId/logo', async (c) => {
+  const logo = await getMultiAgentPersonaLogo(
+    c.req.param('id'),
+    c.req.param('personaId')
+  );
+  if (!logo) return c.json({ ok: false, error: 'Logo not found' }, 404);
+  return c.body(logo.buffer as any, 200, {
+    'Content-Type': logo.contentType,
+    'Cache-Control': 'public, max-age=86400',
+    'X-Content-Type-Options': 'nosniff',
+  });
+});
+
+// ==================== MULTI-AGENT CHAT SESSIONS ====================
+
+app.get('/api/multi-agent/sessions', async (c) => {
+  const teamId = c.req.query('teamId') || undefined;
+  return c.json({ ok: true, sessions: await listMultiAgentChatSessions(teamId) });
+});
+
+app.post('/api/multi-agent/sessions', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const teamId = String(body.teamId || '');
+    if (!teamId) return c.json({ ok: false, error: 'teamId is required.' }, 400);
+    const session = await createMultiAgentChatSession({
+      teamId,
+      title: body.title ? String(body.title) : undefined,
+      workspace: body.workspace ? String(body.workspace) : undefined,
+    });
+    const snapshot = await getMultiAgentSessionSnapshot(session.id);
+    return c.json({ ok: true, session, snapshot });
+  } catch (err: any) {
+    return c.json(
+      { ok: false, error: err?.message || 'Failed to create team chat.' },
+      400
+    );
+  }
+});
+
+app.get('/api/multi-agent/sessions/:id', async (c) => {
+  const snapshot = await getMultiAgentSessionSnapshot(c.req.param('id'));
+  if (!snapshot) return c.json({ ok: false, error: 'Team chat not found.' }, 404);
+  return c.json({
+    ok: true,
+    ...snapshot,
+    messages: db.getSessionMessages(snapshot.session.id),
+    activities: db.getSessionToolActivities(snapshot.session.id),
+    contextRuns: listContextRunsForSession(snapshot.session.id),
+    contextPaused: getPausedTargetsForSession(snapshot.session.id),
+  });
+});
+
+// Lazy/on-demand participant transcript (leader or member) for the left panel.
+app.get('/api/multi-agent/sessions/:id/participants/:personaId/messages', async (c) => {
+  const sessionId = c.req.param('id');
+  const found = await getTeamForSession(sessionId);
+  if (!found) return c.json({ ok: false, error: 'Team chat not found.' }, 404);
+  const personaId = decodeURIComponent(c.req.param('personaId'));
+  const streamId =
+    personaId === found.team.leader.id ? sessionId : memberStreamId(sessionId, personaId);
+  return c.json({
+    ok: true,
+    stream_id: streamId,
+    messages: db.getSessionMessages(streamId),
+    activities: db.getSessionToolActivities(streamId),
+  });
+});
+
+app.post('/api/multi-agent/sessions/:id/prompt', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const result = await submitMultiAgentPrompt({
+      sessionId: id,
+      prompt: String(body.prompt || ''),
+      targetId: body.targetId ? String(body.targetId) : undefined,
+      targetName: body.targetName ? String(body.targetName) : undefined,
+      workspace: body.workspace,
+      providerId: body.providerId,
+      modelId: body.modelId,
+    });
+    return c.json({ ok: true, ...result });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err?.message || 'Failed to send prompt.' }, 400);
+  }
+});
+
+app.post('/api/multi-agent/sessions/:id/abort', async (c) => {
+  const aborted = await abortMultiAgentSession(c.req.param('id'));
+  return c.json({ ok: true, aborted });
+});
+
+/**
+ * SSE stream for a multi-agent team chat. Replays the leader transcript plus every
+ * participant's live stream so the extended ChatPage can show whoever is selected.
+ */
+app.get('/api/multi-agent/sessions/:id/stream', (c) => {
+  const sessionId = c.req.param('id');
+
+  return streamSSE(c, async (stream) => {
+    const snapshot = await getMultiAgentSessionSnapshot(sessionId);
+    if (!snapshot) {
+      await stream.writeSSE({
+        event: 'error',
+        data: JSON.stringify({ message: 'Team chat not found.' }),
+      });
+      return;
+    }
+
+    const memberStreams = snapshot.team.members.map((m) =>
+      memberStreamId(sessionId, m.id)
+    );
+
+    await stream.writeSSE({
+      event: 'replay_snapshot',
+      data: JSON.stringify({
+        ...snapshot,
+        messages: db.getSessionMessages(sessionId),
+        activities: db.getSessionToolActivities(sessionId),
+        contextRuns: listContextRunsForSession(sessionId),
+        contextPaused: getPausedTargetsForSession(sessionId),
+      }),
+    });
+
+    let closed = false;
+    const unsubscribeList: Array<() => void> = [];
+
+    const forward = (evt: any) => {
+      if (closed) return;
+      stream
+        .writeSSE({ event: evt.type, data: JSON.stringify(evt) })
+        .catch(() => {
+          closed = true;
+        });
+    };
+
+    unsubscribeList.push(agentEvents.subscribe(sessionId, forward));
+    for (const streamId of memberStreams) {
+      unsubscribeList.push(agentEvents.subscribe(streamId, forward));
+    }
+
+    stream.onAbort(() => {
+      closed = true;
+      for (const unsub of unsubscribeList) unsub();
+    });
+
+    while (!closed) {
+      await stream.sleep(15000);
+      if (closed) break;
+      try {
+        await stream.writeSSE({
+          event: 'ping',
+          data: JSON.stringify({ t: Date.now() }),
+        });
+      } catch {
+        closed = true;
+        break;
+      }
+    }
+
+    for (const unsub of unsubscribeList) unsub();
   });
 });
 

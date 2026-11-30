@@ -16,6 +16,9 @@ export interface MythgramPaths {
   customAgentsDir: string;
   customAgentsJsonPath: string;
   customAgentLogosDir: string;
+  multiAgentDir: string;
+  multiAgentLogosDir: string;
+  multiAgentOutputsDir: string;
   skillsDir: string;
   skillsJsonPath: string;
   mcpDir: string;
@@ -64,6 +67,10 @@ function buildPaths(resolvedBase: string, dataDir: string): MythgramPaths {
   const customAgentsDir = path.join(dataDir, 'custom-agents');
   const customAgentsJsonPath = path.join(customAgentsDir, 'custom-agents.json');
   const customAgentLogosDir = path.join(customAgentsDir, 'logos');
+
+  const multiAgentDir = path.join(dataDir, 'multi-agent');
+  const multiAgentLogosDir = path.join(multiAgentDir, 'logos');
+  const multiAgentOutputsDir = path.join(multiAgentDir, 'outputs');
 
   const skillsDir = path.join(dataDir, 'skills');
   const skillsJsonPath = path.join(skillsDir, 'skills.json');
@@ -115,6 +122,9 @@ function buildPaths(resolvedBase: string, dataDir: string): MythgramPaths {
     customAgentsDir,
     customAgentsJsonPath,
     customAgentLogosDir,
+    multiAgentDir,
+    multiAgentLogosDir,
+    multiAgentOutputsDir,
     skillsDir,
     skillsJsonPath,
     mcpDir,
@@ -156,6 +166,9 @@ export function ensureDataDirIntegrity(paths: MythgramPaths): MythgramPaths {
     paths.subAgentOutputsDir,
     paths.customAgentsDir,
     paths.customAgentLogosDir,
+    paths.multiAgentDir,
+    paths.multiAgentLogosDir,
+    paths.multiAgentOutputsDir,
     paths.skillsDir,
     paths.mcpDir,
     paths.memoryDir,

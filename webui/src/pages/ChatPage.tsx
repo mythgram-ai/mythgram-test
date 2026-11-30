@@ -65,6 +65,14 @@ const SummaryAgentModal = lazy(() =>
 const preloadSummaryAgentModal = () => {
   void import('../components/SummaryAgentModal');
 };
+const MultiAgentTeamChat = lazy(() =>
+  import('../components/MultiAgentTeamChat').then((m) => ({
+    default: m.MultiAgentTeamChat,
+  }))
+);
+const preloadMultiAgentTeamChat = () => {
+  void import('../components/MultiAgentTeamChat');
+};
 const MemoryAgentModal = lazy(() =>
   import('../components/MemoryAgentModal').then((m) => ({ default: m.MemoryAgentModal }))
 );
@@ -203,6 +211,87 @@ const PanelFallback: React.FC = () => (
 );
 
 export const ChatPage: React.FC<ChatPageProps> = ({
+  sessionId,
+  workspace,
+  activeProvider,
+  activeModel,
+  onOpenSettings,
+  onOpenWorkspaceModal,
+  onOpenSidebar,
+  onSessionsChanged,
+}) => {
+  const [isTeamSession, setIsTeamSession] = useState<boolean | null>(null);
+
+  // Multi-agent team chats reuse this exact page: detect the session origin once and
+  // hand rendering to the team view (left team panel + same chat interface).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/multi-agent/sessions/${sessionId}`);
+        if (cancelled) return;
+        const data = await res.json().catch(() => ({}));
+        setIsTeamSession(Boolean(data?.ok && data?.team));
+      } catch {
+        if (!cancelled) setIsTeamSession(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
+
+  if (isTeamSession === null) return <PageLoading />;
+
+  if (isTeamSession) {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <MultiAgentTeamChat
+          sessionId={sessionId}
+          workspace={workspace}
+          activeProvider={activeProvider}
+          activeModel={activeModel}
+          onOpenSettings={onOpenSettings}
+          onOpenWorkspaceModal={onOpenWorkspaceModal}
+          onOpenSidebar={onOpenSidebar}
+          onSessionsChanged={onSessionsChanged}
+        />
+      </Suspense>
+    );
+  }
+
+  return (
+    <MainAgentChatView
+      sessionId={sessionId}
+      workspace={workspace}
+      activeProvider={activeProvider}
+      activeModel={activeModel}
+      onOpenSettings={onOpenSettings}
+      onOpenWorkspaceModal={onOpenWorkspaceModal}
+      onOpenSidebar={onOpenSidebar}
+      onSessionsChanged={onSessionsChanged}
+    />
+  );
+};
+
+const PageLoading: React.FC = () => (
+  <main className="main-canvas" aria-busy="true">
+    <header className="main-topbar">
+      <div className="topbar-left">
+        <div className="app-topbar-brand">
+          <span>Mythgram</span>
+          <span className="version-block">v1</span>
+        </div>
+      </div>
+    </header>
+    <div className="thinking-row" style={{ padding: 24 }}>
+      <div className="spinner" />
+      <span>Opening chat...</span>
+    </div>
+  </main>
+);
+
+const MainAgentChatView: React.FC<ChatPageProps> = ({
   sessionId,
   workspace,
   activeProvider,

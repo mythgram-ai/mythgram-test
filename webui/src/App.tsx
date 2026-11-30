@@ -21,6 +21,7 @@ import {
   Volume2,
   Image,
   Terminal,
+  Users,
   CalendarClock,
   History,
   ChevronUp,
@@ -40,6 +41,9 @@ const ArtifactsPage = lazy(() =>
 );
 const SubAgentsPage = lazy(() =>
   import('./pages/SubAgentsPage').then((m) => ({ default: m.SubAgentsPage }))
+);
+const MultiAgentsPage = lazy(() =>
+  import('./pages/MultiAgentsPage').then((m) => ({ default: m.MultiAgentsPage }))
 );
 const CustomAgentsPage = lazy(() =>
   import('./pages/CustomAgentsPage').then((m) => ({ default: m.CustomAgentsPage }))
@@ -101,6 +105,9 @@ const preloadArtifactsPage = () => {
 const preloadSubAgentsPage = () => {
   void import('./pages/SubAgentsPage');
 };
+const preloadMultiAgentsPage = () => {
+  void import('./pages/MultiAgentsPage');
+};
 const preloadCustomAgentsPage = () => {
   void import('./pages/CustomAgentsPage');
 };
@@ -146,6 +153,7 @@ type ActivePageType =
   | 'chat'
   | 'artifacts'
   | 'subagents'
+  | 'multiagents'
   | 'customagents'
   | 'skills'
   | 'memory'
@@ -188,6 +196,7 @@ function parsePageFromLocation(loc: Location): ActivePageType {
   if (parseSessionIdFromLocation(loc)) return 'chat';
   if (loc.pathname.startsWith('/artifacts')) return 'artifacts';
   if (loc.pathname.startsWith('/sub-agents')) return 'subagents';
+  if (loc.pathname.startsWith('/multi-agents')) return 'multiagents';
   if (loc.pathname.startsWith('/custom-agents')) return 'customagents';
   if (loc.pathname.startsWith('/skills')) return 'skills';
   if (loc.pathname.startsWith('/memory')) return 'memory';
@@ -556,6 +565,18 @@ export const App: React.FC = () => {
       );
     }
 
+    if (activePage === 'multiagents') {
+      return (
+        <Suspense fallback={<PageSkeleton />}>
+          <MultiAgentsPage
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onOpenSession={navigateToSession}
+          />
+        </Suspense>
+      );
+    }
+
     if (activePage === 'customagents') {
       return (
         <Suspense fallback={<PageSkeleton />}>
@@ -844,6 +865,17 @@ export const App: React.FC = () => {
 
           <button
             type="button"
+            className={`nav-link ${activePage === 'multiagents' ? 'is-active' : ''}`}
+            title="Multi-Agent Teams"
+            onPointerEnter={preloadMultiAgentsPage}
+            onClick={() => navigateToPage('multiagents', '/multi-agents')}
+          >
+            <Users size={14} style={{ flexShrink: 0 }} />
+            <span className="nav-label">Multi-Agent</span>
+          </button>
+
+          <button
+            type="button"
             className={`nav-link ${activePage === 'customagents' ? 'is-active' : ''}`}
             title="Custom Agents"
             onPointerEnter={preloadCustomAgentsPage}
@@ -1012,6 +1044,13 @@ export const App: React.FC = () => {
                         size={11}
                         className="session-schedule-icon"
                         aria-label="Scheduled chat"
+                      />
+                    )}
+                    {s.origin?.startsWith('multi-agent:') && (
+                      <Users
+                        size={11}
+                        style={{ opacity: 0.6, flexShrink: 0 }}
+                        aria-label="Multi-agent team chat"
                       />
                     )}
                     <span className="list-item-label">{s.title}</span>

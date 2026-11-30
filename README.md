@@ -74,6 +74,39 @@ A background agent that makes the main agent **self-evolve** by turning finished
    - Ships a built-in registry for TypeScript, Python, Go, Rust, C/C++, Ruby, Lua, PHP, shell, YAML, JSON, HTML, CSS, Kotlin, Swift, Zig, and C# servers. Add or override servers in `.mythgram/lsp.json` or via `MYTHGRAM_LSP_SERVERS`.
    - `lsp` is available to the main agent and to sub-agents.
 
+## Multi-Agent Teams (`src/multi-agent`)
+
+Users can build reusable **multi-agent teams** and hand work off between the team leader and its members. Every leader and member is a **full agent** (never a sub-agent or a temporary agent): the same runtime, the same LLM provider/model as the main agent, and **every native tool, MCP tool, and connector tool**.
+
+### Engine (`src/multi-agent`)
+- `leader-agent.ts` — runs the team leader turn and owns the chat-level orchestration.
+- `member-agent.ts` — runs a single team member in its own persistent stream.
+- `engine.ts` — shared ReAct loop for leader + members (2-second RAM → SQLite buffering, streaming, tool execution, context agent).
+- `prompt.ts` — builds the system prompt from the **same base main-agent prompt** plus the team roster and persona instructions.
+- `store.ts` — team/persona persistence, logo storage, and session ↔ team mapping.
+
+### Team tools (injected only for team agents)
+`hand_off_to_team_member`, `hand_off_to_team_leader`, `list_team_members`, `read_team_member_output`.
+A hand-off runs synchronously by default and returns the member's final answer; `wait_for_output: false` runs it in the background and writes a report file read later with `read_team_member_output`.
+
+### Context and memory
+- **No Memory Agent** is used for team chats. `noteUserInput`, the scheduler, manual runs, and the session view all skip multi-agent sessions.
+- **Only the context agent** runs for the leader and each member, so each participant's context compacts independently.
+- A team can pin its own **conversation method** (Service Settings default → Context Compaction / Sliding Window / Off). By default it follows the user's currently selected context method.
+
+### Persistence
+- Teams live in the SQLite `multi_agent_teams` table (name, description, optional logo, leader JSON, members JSON, context mode, active flag).
+- Team chats live in the normal `sessions` table with `origin = "multi-agent:<teamId>"`; each participant's transcript uses the stream id `<sessionId>::<personaId>` so leader and members keep separate histories.
+- Messages, tool activities and context state all flow through the same 2-second RAM buffer → SQLite flush as sub-agents, so a browser refresh never loses the in-flight stream.
+
+### UI
+- **Multi-Agent page** (`/multi-agents`, lazy-loaded): cards with an **Open Chat** button and a **three-dot menu** (Open Chat, Activate/Deactivate, Edit Team, Chat History, Delete Team). Create a team with a name, description, optional logo, leader (name, description, system prompt, logo) and **unlimited members** (name, description, system prompt, logo).
+- **Chat page** (`webui/src/pages/ChatPage.tsx`): team sessions reuse the existing chat page. It renders the same chat interface plus a left panel that lists the **Team Leader first, then every member**. Selecting a participant swaps to that participant's transcript (loaded lazily on first open) and sending a message talks to that participant.
+- The first leader request becomes the chat name in the sidebar (team chats show a small team icon) and every team chat keeps its own session id.
+
+### API
+`GET/POST /api/multi-agent/teams`, `POST /api/multi-agent/teams/:id/activate`, `POST /api/multi-agent/deactivate`, `DELETE /api/multi-agent/teams/:id`, `GET /api/multi-agent/teams/:id/logo`, `GET /api/multi-agent/teams/:id/personas/:personaId/logo`, `GET/POST /api/multi-agent/sessions`, `GET /api/multi-agent/sessions/:id`, `GET /api/multi-agent/sessions/:id/participants/:personaId/messages`, `POST /api/multi-agent/sessions/:id/prompt`, `POST /api/multi-agent/sessions/:id/abort`, `GET /api/multi-agent/sessions/:id/stream` (SSE).
+
 ## Architecture & Directory Structure
 
 ```

@@ -60,6 +60,11 @@ export interface PrepareManagedContextParams {
   signal?: AbortSignal;
   /** Force immediate compaction or sliding execution (e.g. manual trigger from UI) */
   forceMethod?: 'compact' | 'sliding';
+  /**
+   * Per-run context method override (used by multi-agent teams that pin their own
+   * method). When omitted the user's globally selected method is used.
+   */
+  modeOverride?: ContextManagementMode;
 }
 
 export interface PreparedManagedContext {
@@ -178,7 +183,8 @@ export async function prepareManagedAgentContext(
   let activeHistory = allItems.filter((item) => !excludedSet.has(item.id));
 
   // Determine effective mode for this scope
-  let effectiveMode: ContextManagementMode = params.forceMethod || settings.mode;
+  let effectiveMode: ContextManagementMode =
+    params.forceMethod || params.modeOverride || settings.mode;
   if (!params.forceMethod && params.scope === 'sub_agent' && !settings.enableSubAgents) {
     effectiveMode = 'off';
   }

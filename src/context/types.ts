@@ -76,7 +76,7 @@ export interface ContextMessageItem {
 }
 
 export type ContextOperationMethod = 'compact' | 'sliding';
-export type ContextAgentScope = 'main' | 'sub_agent';
+export type ContextAgentScope = 'main' | 'sub_agent' | 'multi_agent';
 export type ContextRunStatus = 'running' | 'completed' | 'error' | 'aborted';
 
 export interface ContextRunRecord {

@@ -87,6 +87,26 @@ export interface SlideItem {
   title?: string;
 }
 
+export interface MultiAgentTeamRow {
+  id: string;
+  name: string;
+  description: string;
+  logo: string | null;
+  logo_file: string | null;
+  leader_json: string;
+  members_json: string;
+  context_mode: string;
+  is_active: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MultiAgentSessionRow {
+  id: string;
+  team_id: string;
+  created_at: number;
+}
+
 export interface TodoItem {
   id: string;
   content: string;
@@ -285,6 +305,28 @@ class MythgramDatabase {
         todos_json TEXT NOT NULL DEFAULT '[]',
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS multi_agent_teams (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        logo TEXT,
+        logo_file TEXT,
+        leader_json TEXT NOT NULL DEFAULT '{}',
+        members_json TEXT NOT NULL DEFAULT '[]',
+        context_mode TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS multi_agent_sessions (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_multi_agent_sessions_team ON multi_agent_sessions(team_id);
 
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -639,6 +681,7 @@ class MythgramDatabase {
     this.db.prepare(`DELETE FROM tool_activities WHERE session_id = ?`).run(id);
     this.db.prepare(`DELETE FROM session_todos WHERE session_id = ?`).run(id);
     this.db.prepare(`DELETE FROM sub_agent_runs WHERE parent_session_id = ?`).run(id);
+    this.db.prepare(`DELETE FROM multi_agent_sessions WHERE id = ?`).run(id);
 
     // Memory-agent runs live in their own stream id, so cascade their messages too.
     for (const run of this.listMemoryAgentRuns(id, 1000)) {
@@ -871,6 +914,95 @@ class MythgramDatabase {
       `SELECT * FROM tool_activities WHERE session_id = ? ORDER BY created_at ASC`
     );
     return stmt.all(sessionId) as unknown as ToolActivityRow[];
+  }
+
+  // ==================== MULTI-AGENT TEAMS & SESSIONS ====================
+
+  public listMultiAgentTeams(): MultiAgentTeamRow[] {
+    const stmt = this.db.prepare(
+      `SELECT * FROM multi_agent_teams ORDER BY is_active DESC, created_at ASC`
+    );
+    return stmt.all() as unknown as MultiAgentTeamRow[];
+  }
+
+  public getMultiAgentTeam(id: string): MultiAgentTeamRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM multi_agent_teams WHERE id = ?`);
+    const row = stmt.get(id) as unknown as MultiAgentTeamRow | undefined;
+    return row || null;
+  }
+
+  public upsertMultiAgentTeam(row: MultiAgentTeamRow): MultiAgentTeamRow {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_teams (
+        id, name, description, logo, logo_file, leader_json, members_json,
+        context_mode, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        logo = excluded.logo,
+        logo_file = excluded.logo_file,
+        leader_json = excluded.leader_json,
+        members_json = excluded.members_json,
+        context_mode = excluded.context_mode,
+        is_active = excluded.is_active,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      row.id,
+      row.name,
+      row.description,
+      row.logo ?? null,
+      row.logo_file ?? null,
+      row.leader_json,
+      row.members_json,
+      row.context_mode,
+      row.is_active,
+      row.created_at,
+      row.updated_at
+    );
+    return row;
+  }
+
+  public deleteMultiAgentTeam(id: string) {
+    this.db.prepare(`DELETE FROM multi_agent_teams WHERE id = ?`).run(id);
+  }
+
+  public getActiveMultiAgentTeamId(): string {
+    const stmt = this.db.prepare(
+      `SELECT id FROM multi_agent_teams WHERE is_active = 1 ORDER BY updated_at DESC LIMIT 1`
+    );
+    const row = stmt.get() as { id: string } | undefined;
+    return row?.id || '';
+  }
+
+  public setActiveMultiAgentTeam(idOrNull: string | null) {
+    this.db.prepare(`UPDATE multi_agent_teams SET is_active = 0`).run();
+    if (idOrNull) {
+      this.db.prepare(`UPDATE multi_agent_teams SET is_active = 1 WHERE id = ?`).run(idOrNull);
+    }
+  }
+
+  public upsertMultiAgentSession(row: MultiAgentSessionRow) {
+    const stmt = this.db.prepare(`
+      INSERT INTO multi_agent_sessions (id, team_id, created_at) VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET team_id = excluded.team_id
+    `);
+    stmt.run(row.id, row.team_id, row.created_at);
+    return row;
+  }
+
+  public getMultiAgentSession(id: string): MultiAgentSessionRow | null {
+    const stmt = this.db.prepare(`SELECT * FROM multi_agent_sessions WHERE id = ?`);
+    const row = stmt.get(id) as unknown as MultiAgentSessionRow | undefined;
+    return row || null;
+  }
+
+  public listMultiAgentSessionsByTeam(teamId: string): MultiAgentSessionRow[] {
+    const stmt = this.db.prepare(
+      `SELECT * FROM multi_agent_sessions WHERE team_id = ? ORDER BY created_at DESC`
+    );
+    return stmt.all(teamId) as unknown as MultiAgentSessionRow[];
   }
 
   // ==================== SETTINGS & PROVIDERS ====================
